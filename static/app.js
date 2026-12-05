@@ -132,7 +132,7 @@
     }
     el("missingKeyBanner")?.classList.toggle("hidden", Boolean(currentUser.has_api_key));
     if (el("accurateModelSelect")) {
-      el("accurateModelSelect").value = currentUser.accurate_model || "gemini-3.8-flash";
+      el("accurateModelSelect").value = currentUser.accurate_model || "gemini-3.6-flash";
     }
   }
 
@@ -484,11 +484,11 @@
         ];
 
     const MODEL_LABELS = {
+      "gemini-3.6-flash": "Gemini 3.6 Flash 🎯",
       "gemini-3.8-flash": "Gemini 3.8 Flash 🎯",
-      "gemini-4-argon": "Gemini 4 Argon 🎯",
       "gemini-4-hydrogen": "Gemini 4 Hydrogen 🎯",
     };
-    const accurateLabel = MODEL_LABELS[currentUser?.accurate_model] || "Gemini 3.8 Flash 🎯";
+    const accurateLabel = MODEL_LABELS[currentUser?.accurate_model] || "Gemini 3.6 Flash 🎯";
     const modelText = selectedMode === "fast" ? "Gemini 3.5 Flash-Lite ⚡" : accurateLabel;
     if (modelEl) modelEl.textContent = modelText;
 

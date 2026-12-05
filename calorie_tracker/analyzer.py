@@ -1,4 +1,4 @@
-"""Gemini Interactions API client for multimodal meal nutrition analysis with fail-fast resilience."""
+"""Gemini Interactions API client for multimodal meal nutrition analysis with fast decoding."""
 
 from __future__ import annotations
 
@@ -11,32 +11,31 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Optional
 
-import httpx2 as httpx
 from google import genai
 
 from .prompts import SYSTEM_INSTRUCTION
-from .schemas import MealAnalysis
+from .schemas import COMPACT_MEAL_JSON_SCHEMA, MealAnalysis
 
 logger = logging.getLogger("uvicorn.error")
 
-DEFAULT_MODEL = "gemini-3.8-flash"
-DEFAULT_THINKING_LEVEL = "low"
+DEFAULT_MODEL = "gemini-3.6-flash"
+DEFAULT_THINKING_LEVEL = "minimal"
 FALLBACK_MODEL = "gemini-3.5-flash-lite"
-FALLBACK_THINKING_LEVEL = "low"
+FALLBACK_THINKING_LEVEL = "minimal"
 
-# Per-attempt timeout: 25s gives slower models enough room while 2 attempts + 15s fallback stays under 75s.
 DEFAULT_ATTEMPT_TIMEOUT_SECONDS = 25.0
 
 AnalysisMode = Literal["accurate", "fast"]
 
-ALLOWED_ACCURATE_MODELS = (
-    "gemini-3.8-flash",
-    "gemini-4-argon",
-    "gemini-4-hydrogen",
-)
+ACCURATE_MODEL_CONFIGS: dict[str, str] = {
+    "gemini-3.6-flash": "minimal",
+    "gemini-3.8-flash": "low",
+    "gemini-4-hydrogen": "low",
+}
+ALLOWED_ACCURATE_MODELS = tuple(ACCURATE_MODEL_CONFIGS.keys())
 
 MODE_PRESETS: dict[AnalysisMode, tuple[str, str]] = {
-    "accurate": ("gemini-3.8-flash", "low"),
+    "accurate": ("gemini-3.6-flash", "minimal"),
     "fast": ("gemini-3.5-flash-lite", "minimal"),
 }
 
@@ -68,6 +67,7 @@ def _load_image_as_content(image_path: str | Path) -> dict[str, Any]:
         "type": "image",
         "data": encoded,
         "mime_type": mime_type,
+        "resolution": "medium",
     }
 
 
@@ -78,6 +78,7 @@ def _image_bytes_as_content(image_bytes: bytes, mime_type: str = "image/jpeg") -
         "type": "image",
         "data": encoded,
         "mime_type": mime_type,
+        "resolution": "medium",
     }
 
 
@@ -90,18 +91,6 @@ def _is_non_retryable_client_error(exc: Exception) -> bool:
     if status_code in (401, 404):
         return True
     return False
-
-
-def _is_priority_tier_error(exc: Exception) -> bool:
-    status_code = getattr(exc, "status_code", None)
-    msg = str(exc).lower()
-    return (
-        status_code in (400, 403, 429)
-        or "priority" in msg
-        or "service_tier" in msg
-        or "billing" in msg
-        or "paid" in msg
-    )
 
 
 class MealAnalyzer:
@@ -124,7 +113,7 @@ class MealAnalyzer:
         self._response_format: dict[str, Any] = {
             "type": "text",
             "mime_type": "application/json",
-            "schema": MealAnalysis.model_json_schema(),
+            "schema": COMPACT_MEAL_JSON_SCHEMA,
         }
 
     def _new_client(self) -> genai.Client:
@@ -133,9 +122,6 @@ class MealAnalyzer:
     def _reset_client(self) -> None:
         """Drop potentially stale keep-alive sockets after a timeout/network error."""
         self.client = self._new_client()
-
-    def _build_timeout(self, read_seconds: float) -> Any:
-        return httpx.Timeout(connect=5.0, read=read_seconds, write=10.0, pool=5.0)
 
     def resolve_model_config(
         self,
@@ -146,8 +132,8 @@ class MealAnalyzer:
         if mode == "fast":
             return MODE_PRESETS["fast"]
         if mode == "accurate":
-            if accurate_model_override in ALLOWED_ACCURATE_MODELS:
-                return accurate_model_override, "low"
+            if accurate_model_override in ACCURATE_MODEL_CONFIGS:
+                return accurate_model_override, ACCURATE_MODEL_CONFIGS[accurate_model_override]
             return MODE_PRESETS["accurate"]
         return self.model, self.thinking_level
 
@@ -156,64 +142,55 @@ class MealAnalyzer:
         *,
         model_name: str,
         thinking_level: str,
-        use_priority: bool,
         allow_model_fallback: bool,
         **kwargs: Any,
-    ) -> tuple[Any, str, str, bool, bool]:
-        """Execute interactions.create with fail-fast timeout, fresh-socket retry, and model fallback.
-
-        Returns (interaction, actual_model, actual_tier, priority_fallback, model_fallback).
-        """
-        priority_fallback = False
-
-        # Plan up to 3 fast attempts (total worst-case ~51s, well under 75s client timeout):
-        # 1) Requested model (with priority if enabled)
-        # 2) Fresh-socket retry on requested model (standard tier)
-        # 3) Safety-net fallback to gemini-3.5-flash-lite if primary model is stalling
-        attempts: list[tuple[str, str, Optional[str], float, bool]] = []
-        if use_priority:
-            attempts.append((model_name, thinking_level, "priority", self.timeout_seconds, False))
-            attempts.append((model_name, thinking_level, None, self.timeout_seconds, False))
-        else:
-            attempts.append((model_name, thinking_level, None, self.timeout_seconds, False))
-            attempts.append((model_name, thinking_level, None, self.timeout_seconds, False))
-
+    ) -> tuple[Any, str, bool]:
+        """Execute interactions.create with numeric wall-clock timeout, fresh-socket retry, and fallback."""
+        attempts: list[tuple[str, str, float, bool]] = [
+            (model_name, thinking_level, self.timeout_seconds, False),
+            (model_name, thinking_level, self.timeout_seconds, False),
+        ]
         if allow_model_fallback and model_name != FALLBACK_MODEL:
-            attempts.append((FALLBACK_MODEL, FALLBACK_THINKING_LEVEL, None, 15.0, True))
+            attempts.append((FALLBACK_MODEL, FALLBACK_THINKING_LEVEL, 15.0, True))
 
         last_exc: Optional[Exception] = None
-        for idx, (m_name, t_level, tier, read_timeout, is_model_fb) in enumerate(attempts, start=1):
+        for idx, (m_name, t_level, wall_timeout, is_model_fb) in enumerate(attempts, start=1):
             t0 = time.monotonic()
-            call_kwargs: dict[str, Any] = {
-                "model": m_name,
-                "generation_config": {"thinking_level": t_level},
-                "timeout": self._build_timeout(read_timeout),
-                **kwargs,
-            }
-            if tier:
-                call_kwargs["service_tier"] = tier
-
             try:
-                interaction = self.client.interactions.create(**call_kwargs)
-                return interaction, m_name, (tier or "standard"), priority_fallback, is_model_fb
+                interaction = self.client.interactions.create(
+                    model=m_name,
+                    generation_config={"thinking_level": t_level},
+                    timeout=wall_timeout,
+                    automatic_continuation=False,
+                    **kwargs,
+                )
+                usage = getattr(interaction, "usage", None)
+                logger.info(
+                    "Gemini attempt %d/%d OK in %.1fs (model=%s, thinking=%s, usage=%s)",
+                    idx,
+                    len(attempts),
+                    time.monotonic() - t0,
+                    m_name,
+                    t_level,
+                    usage,
+                )
+                return interaction, m_name, is_model_fb
             except Exception as exc:
                 last_exc = exc
                 elapsed = time.monotonic() - t0
                 if _is_non_retryable_client_error(exc):
                     raise
-                if tier == "priority" and _is_priority_tier_error(exc):
-                    priority_fallback = True
                 logger.warning(
-                    "Gemini attempt %d/%d failed after %.1fs (model=%s, tier=%s, err=%s)",
+                    "Gemini attempt %d/%d failed after %.1fs (model=%s, thinking=%s, err=%s: %s)",
                     idx,
                     len(attempts),
                     elapsed,
                     m_name,
-                    tier or "standard",
+                    t_level,
                     type(exc).__name__,
+                    str(exc)[:200],
                 )
                 if idx < len(attempts):
-                    # Reset client to clear any stale HTTP keep-alive connection before retrying
                     self._reset_client()
                     time.sleep(0.25)
 
@@ -253,10 +230,9 @@ class MealAnalyzer:
         elif image_bytes is not None:
             content_parts.append(_image_bytes_as_content(image_bytes, image_mime_type))
 
-        interaction, actual_model, actual_tier, prio_fb, model_fb = self._call_resilient(
+        interaction, actual_model, model_fb = self._call_resilient(
             model_name=model_name,
             thinking_level=thinking_level,
-            use_priority=use_priority,
             allow_model_fallback=True,
             system_instruction=SYSTEM_INSTRUCTION,
             input=content_parts,
@@ -271,8 +247,8 @@ class MealAnalyzer:
             analysis=analysis,
             interaction_id=interaction.id,
             model=actual_model,
-            service_tier=actual_tier,
-            priority_fallback=prio_fb,
+            service_tier="standard",
+            priority_fallback=False,
             model_fallback=model_fb,
         )
 
@@ -291,10 +267,9 @@ class MealAnalyzer:
 
         model_name, thinking_level = self.resolve_model_config(mode, accurate_model_override)
 
-        interaction, actual_model, actual_tier, prio_fb, model_fb = self._call_resilient(
+        interaction, actual_model, model_fb = self._call_resilient(
             model_name=model_name,
             thinking_level=thinking_level,
-            use_priority=use_priority,
             allow_model_fallback=True,
             system_instruction=SYSTEM_INSTRUCTION,
             input=correction_text.strip(),
@@ -310,7 +285,7 @@ class MealAnalyzer:
             analysis=analysis,
             interaction_id=interaction.id,
             model=actual_model,
-            service_tier=actual_tier,
-            priority_fallback=prio_fb,
+            service_tier="standard",
+            priority_fallback=False,
             model_fallback=model_fb,
         )

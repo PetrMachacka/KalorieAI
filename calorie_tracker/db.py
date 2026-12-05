@@ -86,7 +86,7 @@ class CalorieDB:
                 "users",
                 {
                     "use_priority": "INTEGER NOT NULL DEFAULT 0",
-                    "accurate_model": "TEXT NOT NULL DEFAULT 'gemini-3.8-flash'",
+                    "accurate_model": "TEXT NOT NULL DEFAULT 'gemini-3.6-flash'",
                 },
             )
             self._ensure_columns(
@@ -205,7 +205,7 @@ class CalorieDB:
             "password_hash": row["password_hash"],
             "gemini_api_key_enc": row["gemini_api_key_enc"],
             "use_priority": bool(row["use_priority"]),
-            "accurate_model": row["accurate_model"] or "gemini-3.8-flash",
+            "accurate_model": row["accurate_model"] or "gemini-3.6-flash",
             "created_at": row["created_at"],
         }
 

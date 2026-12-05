@@ -110,6 +110,66 @@ class MealAnalysis(BaseModel):
         return round(sum(item.salt_g for item in self.items), 2)
 
 
+# Compact, flat JSON Schema for fast Gemini constrained decoding (no $defs/anyOf/titles/minimums).
+COMPACT_MEAL_JSON_SCHEMA: dict = {
+    "type": "object",
+    "properties": {
+        "meal_name": {"type": "string"},
+        "meal_type_suggestion": {
+            "type": "string",
+            "enum": [
+                "breakfast",
+                "morning_snack",
+                "lunch",
+                "afternoon_snack",
+                "dinner",
+                "evening_snack",
+            ],
+        },
+        "input_mode_detected": {
+            "type": "string",
+            "enum": ["text_only", "meal_photo", "nutrition_label", "photo_and_text"],
+        },
+        "items": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "estimated_grams": {"type": "number"},
+                    "kcal": {"type": "number"},
+                    "protein_g": {"type": "number"},
+                    "carbs_g": {"type": "number"},
+                    "sugar_g": {"type": "number"},
+                    "fat_g": {"type": "number"},
+                    "saturated_fat_g": {"type": "number"},
+                    "fiber_g": {"type": "number"},
+                    "salt_g": {"type": "number"},
+                    "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
+                },
+                "required": [
+                    "name",
+                    "estimated_grams",
+                    "kcal",
+                    "protein_g",
+                    "carbs_g",
+                    "sugar_g",
+                    "fat_g",
+                    "saturated_fat_g",
+                    "fiber_g",
+                    "salt_g",
+                    "confidence",
+                ],
+            },
+        },
+        "assumptions": {"type": "array", "items": {"type": "string"}},
+        "clarification_question": {"type": "string", "nullable": True},
+    },
+    "required": ["meal_name", "meal_type_suggestion", "input_mode_detected", "items", "assumptions"],
+}
+
+
 # --- Application storage models ---
 
 

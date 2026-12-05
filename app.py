@@ -86,13 +86,15 @@ def _resolve_user_api_key(user: dict[str, Any]) -> tuple[Optional[str], str]:
 
 def _public_user(user: dict[str, Any]) -> dict[str, Any]:
     api_key, source = _resolve_user_api_key(user)
+    raw_model = user.get("accurate_model") or "gemini-3.6-flash"
+    safe_model = raw_model if raw_model in ALLOWED_ACCURATE_MODELS else "gemini-3.6-flash"
     return {
         "id": user["id"],
         "username": user["username"],
         "has_api_key": bool(api_key),
         "api_key_source": source,
         "api_key_hint": mask_api_key(api_key) if source == "user" else ("server .env" if source == "server_fallback" else None),
-        "accurate_model": user.get("accurate_model") or "gemini-3.8-flash",
+        "accurate_model": safe_model,
     }
 
 
@@ -170,7 +172,7 @@ class ApiKeyUpdateRequest(BaseModel):
 
 
 class PreferencesUpdateRequest(BaseModel):
-    accurate_model: str = Field(default="gemini-3.8-flash")
+    accurate_model: str = Field(default="gemini-3.6-flash")
 
 
 class RefineRequest(BaseModel):
@@ -325,7 +327,8 @@ async def analyze_meal(
         )
 
     analyzer = _get_analyzer_for_user(user)
-    user_accurate_model = user.get("accurate_model") or "gemini-3.8-flash"
+    raw_model = user.get("accurate_model") or "gemini-3.6-flash"
+    user_accurate_model = raw_model if raw_model in ALLOWED_ACCURATE_MODELS else "gemini-3.6-flash"
     model_name, thinking_level = analyzer.resolve_model_config(selected_mode, user_accurate_model)
     t0 = time.monotonic()
     logger.info(
@@ -377,13 +380,15 @@ async def refine_meal(payload: RefineRequest, user: dict[str, Any] = Depends(req
     analyzer = _get_analyzer_for_user(user)
     selected_mode = "fast" if payload.mode == "fast" else "accurate"
     t0 = time.monotonic()
+    raw_model = user.get("accurate_model") or "gemini-3.6-flash"
+    user_accurate_model = raw_model if raw_model in ALLOWED_ACCURATE_MODELS else "gemini-3.6-flash"
     try:
         result = await run_in_threadpool(
             analyzer.refine,
             payload.interaction_id,
             payload.correction_text,
             mode=selected_mode,
-            accurate_model_override=user.get("accurate_model") or "gemini-3.8-flash",
+            accurate_model_override=user_accurate_model,
             use_priority=False,
         )
     except Exception as exc:
