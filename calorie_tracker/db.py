@@ -49,6 +49,12 @@ class CalorieDB:
                     created_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS barcode_cache (
+                    barcode TEXT PRIMARY KEY,
+                    product_json TEXT NOT NULL,
+                    fetched_at TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS meal_logs (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     user_id INTEGER NOT NULL DEFAULT 1,
@@ -244,6 +250,29 @@ class CalorieDB:
             )
             row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
             return self._row_to_user_dict(row) if row else None
+
+    # --- Barcode cache ---
+
+    def get_cached_barcode(self, barcode: str) -> Optional[dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT product_json FROM barcode_cache WHERE barcode = ?",
+                (barcode,),
+            ).fetchone()
+            return json.loads(row["product_json"]) if row else None
+
+    def save_cached_barcode(self, barcode: str, product: dict[str, Any]) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO barcode_cache (barcode, product_json, fetched_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(barcode) DO UPDATE SET
+                    product_json = excluded.product_json,
+                    fetched_at = excluded.fetched_at
+                """,
+                (barcode, json.dumps(product, ensure_ascii=False), datetime.now().isoformat()),
+            )
 
     # --- Goals ---
 

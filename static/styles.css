@@ -442,8 +442,16 @@ select:focus {
 
 .photo-row {
   display: flex;
-  gap: 10px;
+  gap: 8px;
   justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.photo-row-left {
+  display: flex;
+  gap: 8px;
+  align-items: center;
 }
 
 .btn {
@@ -994,6 +1002,43 @@ select:focus {
   gap: 10px;
   flex-wrap: wrap;
   font-size: 0.84rem;
+}
+
+/* Barcode Scanner Modal */
+.barcode-card {
+  width: 100%;
+  max-width: 440px;
+}
+
+.scanner-box {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  background: #020617;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+
+.scanner-box video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+#html5QrMount {
+  width: 100%;
+  height: 100%;
+}
+
+.scanner-reticle {
+  position: absolute;
+  inset: 22% 12%;
+  border: 2px solid var(--accent);
+  border-radius: 10px;
+  box-shadow: 0 0 0 9999px rgba(2, 6, 23, 0.45);
+  pointer-events: none;
 }
 
 /* Toast */

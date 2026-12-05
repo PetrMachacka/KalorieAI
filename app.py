@@ -21,6 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from calorie_tracker import CalorieDB, FoodItem, MealAnalyzer, MealLog, UserGoals
+from calorie_tracker.barcode import fetch_off_product, normalize_barcode
 from calorie_tracker.schemas import MealType
 from calorie_tracker.security import (
     SESSION_TTL_SECONDS,
@@ -383,6 +384,36 @@ async def refine_meal(payload: RefineRequest, user: dict[str, Any] = Depends(req
         "interaction_id": result.interaction_id,
         "model": result.model,
     }
+
+
+@app.get("/api/barcode/{code}")
+async def lookup_barcode(code: str, user: dict[str, Any] = Depends(require_user)):
+    try:
+        clean = normalize_barcode(code)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    cached = db.get_cached_barcode(clean)
+    if cached:
+        return {"found": True, "source": "cache", **cached}
+
+    try:
+        product = await run_in_threadpool(fetch_off_product, clean)
+    except Exception as exc:
+        logger.warning("Open Food Facts lookup failed for %s: %s", clean, exc)
+        raise HTTPException(
+            status_code=502,
+            detail="Nepodařilo se spojit s Open Food Facts. Zkus to znovu nebo vyfoť nutriční tabulku.",
+        ) from exc
+
+    if not product:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Produkt s kódem {clean} nebyl v Open Food Facts nalezen. Vyfoť prosím nutriční tabulku na obalu.",
+        )
+
+    db.save_cached_barcode(clean, product)
+    return {"found": True, "source": "openfoodfacts", **product}
 
 
 # --- Diary & Meals endpoints ---

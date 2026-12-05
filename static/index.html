@@ -11,7 +11,7 @@
   <link rel="manifest" href="/static/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=4" />
+  <link rel="stylesheet" href="/static/styles.css?v=5" />
 </head>
 <body>
   <div class="app-shell">
@@ -167,10 +167,15 @@
             ></textarea>
 
             <div class="photo-row">
-              <label class="btn btn-secondary file-btn">
-                📷 Fotka / Galerie
-                <input type="file" id="mealImageInput" accept="image/*" hidden />
-              </label>
+              <div class="photo-row-left">
+                <label class="btn btn-secondary file-btn">
+                  📷 Fotka
+                  <input type="file" id="mealImageInput" accept="image/*" hidden />
+                </label>
+                <button type="button" class="btn btn-secondary" id="openBarcodeBtn" title="Naskenovat čárový kód produktu">
+                  ▮▯ Kód
+                </button>
+              </div>
               <button type="submit" class="btn btn-primary" id="analyzeBtn">
                 ✨ Analyzovat
               </button>
@@ -435,7 +440,29 @@
     </div>
   </div>
 
+  <!-- Barcode Scanner Modal -->
+  <div id="barcodeModal" class="auth-overlay hidden">
+    <div class="card barcode-card">
+      <div class="card-title-row">
+        <h2>Čtečka čárových kódů</h2>
+        <button type="button" class="icon-btn" id="closeBarcodeBtn" title="Zavřít">✕</button>
+      </div>
+      <div class="scanner-box" id="scannerBox">
+        <video id="barcodeVideo" playsinline muted></video>
+        <div id="html5QrMount" class="hidden"></div>
+        <div class="scanner-reticle" id="scannerReticle"></div>
+      </div>
+      <p id="barcodeStatus" class="muted small" style="margin: 8px 0;">
+        Namiř kameru na čárový kód (EAN) na obalu potraviny.
+      </p>
+      <form id="manualBarcodeForm" class="refine-wrap" style="margin-bottom: 0;">
+        <input type="text" id="manualBarcodeInput" inputmode="numeric" placeholder="Nebo zadej EAN ručně (např. 859...)" />
+        <button type="submit" class="btn btn-primary" id="manualBarcodeBtn">Najít</button>
+      </form>
+    </div>
+  </div>
+
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js?v=4"></script>
+  <script src="/static/app.js?v=5"></script>
 </body>
 </html>

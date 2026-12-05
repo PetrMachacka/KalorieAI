@@ -707,6 +707,171 @@
     el("reviewCard").classList.add("hidden");
   }
 
+  function suggestMealSlotByTime() {
+    const h = new Date().getHours();
+    if (h < 10) return "breakfast";
+    if (h < 11) return "morning_snack";
+    if (h < 14) return "lunch";
+    if (h < 17) return "afternoon_snack";
+    if (h < 21) return "dinner";
+    return "evening_snack";
+  }
+
+  // --- Barcode Scanner (Native BarcodeDetector + html5-qrcode fallback for iOS Safari) ---
+
+  let barcodeStream = null;
+  let barcodeRafId = null;
+  let html5QrInstance = null;
+  let barcodeBusy = false;
+
+  function loadHtml5QrLib() {
+    if (window.Html5Qrcode) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = "https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js";
+      s.onload = resolve;
+      s.onerror = () => reject(new Error("Nepodařilo se načíst knihovnu čtečky."));
+      document.head.appendChild(s);
+    });
+  }
+
+  async function stopBarcodeScanner() {
+    if (barcodeRafId) {
+      cancelAnimationFrame(barcodeRafId);
+      barcodeRafId = null;
+    }
+    if (barcodeStream) {
+      barcodeStream.getTracks().forEach((t) => t.stop());
+      barcodeStream = null;
+    }
+    const video = el("barcodeVideo");
+    if (video) video.srcObject = null;
+
+    if (html5QrInstance) {
+      try {
+        await html5QrInstance.stop();
+        html5QrInstance.clear();
+      } catch {
+        // ignore stop errors
+      }
+      html5QrInstance = null;
+    }
+  }
+
+  async function closeBarcodeModal() {
+    await stopBarcodeScanner();
+    el("barcodeModal")?.classList.add("hidden");
+    barcodeBusy = false;
+  }
+
+  async function lookupBarcodeAndOpen(rawCode) {
+    const clean = String(rawCode || "").replace(/[\s-]+/g, "");
+    if (!/^\d{8,14}$/.test(clean)) {
+      el("barcodeStatus").textContent = "Zadej platný čárový kód (8–14 číslic).";
+      return;
+    }
+    if (barcodeBusy) return;
+    barcodeBusy = true;
+    el("barcodeStatus").textContent = `⏳ Hledám produkt ${clean} v Open Food Facts...`;
+    await stopBarcodeScanner();
+
+    try {
+      const res = await api(`/api/barcode/${encodeURIComponent(clean)}`);
+      await closeBarcodeModal();
+      openReviewPanel({
+        meal_name: res.meal_name,
+        meal_type: suggestMealSlotByTime(),
+        items: [res.item],
+        assumptions: res.assumptions || [],
+        clarification_question: null,
+        interaction_id: null,
+        editingMealId: null,
+      });
+      showToast(res.source === "cache" ? "Načteno z lokální cache ⚡" : "Produkt načten z Open Food Facts ✓");
+    } catch (err) {
+      barcodeBusy = false;
+      el("barcodeStatus").textContent = err.message;
+    }
+  }
+
+  async function openBarcodeModal() {
+    el("barcodeModal")?.classList.remove("hidden");
+    el("manualBarcodeInput").value = "";
+    el("barcodeStatus").textContent = "Spouštím kameru...";
+    barcodeBusy = false;
+
+    const video = el("barcodeVideo");
+    const qrMount = el("html5QrMount");
+    const reticle = el("scannerReticle");
+
+    // 1. Prefer native BarcodeDetector (Android Chrome / Edge)
+    if ("BarcodeDetector" in window && navigator.mediaDevices?.getUserMedia) {
+      try {
+        video.classList.remove("hidden");
+        reticle.classList.remove("hidden");
+        qrMount.classList.add("hidden");
+        const detector = new window.BarcodeDetector({
+          formats: ["ean_13", "ean_8", "upc_a", "upc_e", "code_128"],
+        });
+        barcodeStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: "environment" } },
+          audio: false,
+        });
+        video.srcObject = barcodeStream;
+        await video.play();
+        el("barcodeStatus").textContent = "Namiř kameru na čárový kód (EAN) na obalu.";
+
+        const scanLoop = async () => {
+          if (!barcodeStream || barcodeBusy) return;
+          try {
+            const codes = await detector.detect(video);
+            if (codes.length > 0 && codes[0].rawValue) {
+              await lookupBarcodeAndOpen(codes[0].rawValue);
+              return;
+            }
+          } catch {
+            // ignore single-frame detection errors
+          }
+          barcodeRafId = requestAnimationFrame(scanLoop);
+        };
+        barcodeRafId = requestAnimationFrame(scanLoop);
+        return;
+      } catch {
+        await stopBarcodeScanner();
+      }
+    }
+
+    // 2. Fallback for iOS Safari / Firefox via html5-qrcode
+    if (navigator.mediaDevices?.getUserMedia) {
+      try {
+        video.classList.add("hidden");
+        reticle.classList.add("hidden");
+        qrMount.classList.remove("hidden");
+        await loadHtml5QrLib();
+        html5QrInstance = new window.Html5Qrcode("html5QrMount");
+        await html5QrInstance.start(
+          { facingMode: "environment" },
+          { fps: 10, qrbox: { width: 250, height: 140 } },
+          (decodedText) => {
+            if (!barcodeBusy) lookupBarcodeAndOpen(decodedText);
+          },
+          () => {}
+        );
+        el("barcodeStatus").textContent = "Namiř kameru na čárový kód (EAN) na obalu.";
+        return;
+      } catch {
+        await stopBarcodeScanner();
+      }
+    }
+
+    // 3. No camera available (e.g. desktop without webcam)
+    video.classList.add("hidden");
+    reticle.classList.add("hidden");
+    qrMount.classList.add("hidden");
+    el("barcodeStatus").textContent = "Kamera není dostupná — zadej EAN kód ručně níže.";
+    el("manualBarcodeInput")?.focus();
+  }
+
   // --- Image Preview, Clipboard Paste & Drag-and-Drop ---
 
   function setSelectedImageFile(file, sourceLabel = "") {
@@ -981,6 +1146,12 @@
   el("analyzeForm").addEventListener("submit", handleAnalyzeSubmit);
   el("mealImageInput").addEventListener("change", handleImageSelect);
   el("removeImageBtn").addEventListener("click", clearSelectedImage);
+  el("openBarcodeBtn")?.addEventListener("click", openBarcodeModal);
+  el("closeBarcodeBtn")?.addEventListener("click", closeBarcodeModal);
+  el("manualBarcodeForm")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    lookupBarcodeAndOpen(el("manualBarcodeInput").value);
+  });
   document.addEventListener("paste", handlePaste);
 
   document.querySelectorAll(".mode-btn").forEach((btn) => {
