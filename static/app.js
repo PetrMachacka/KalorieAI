@@ -639,7 +639,7 @@
 
     const btn = el("analyzeBtn");
     btn.disabled = true;
-    btn.textContent = "✨ Pracuji...";
+    btn.textContent = "Pracuji...";
     closeReviewPanel();
     startAnalyzingAnimation(Boolean(selectedImageFile));
 
@@ -654,7 +654,7 @@
 
       const res = await api("/api/analyze", { method: "POST", body: formData });
       if (res.model_fallback) {
-        showToast("Hlavní model byl přetížený — použito rychlé záložní vyhodnocení ⚡");
+        showToast("Hlavní model byl přetížený — použito rychlé záložní vyhodnocení");
       }
       openReviewPanel({
         meal_name: res.analysis.meal_name,
@@ -671,7 +671,7 @@
     } finally {
       stopAnalyzingAnimation();
       btn.disabled = false;
-      btn.textContent = "✨ Analyzovat";
+      btn.textContent = "Analyzovat";
     }
   }
 
@@ -1166,7 +1166,9 @@
     const btn = el("voiceInputBtn");
     if (!btn) return;
     btn.classList.toggle("btn-recording", recording);
-    btn.textContent = recording ? "⏹ Poslouchám..." : "🎤 Hlas";
+    btn.innerHTML = recording
+      ? `<svg class="ico" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg> Poslouchám`
+      : `<svg class="ico" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6"/></svg> Hlas`;
   }
 
   function stopVoiceInput() {
@@ -1515,8 +1517,8 @@
       .map((val) => {
         const y = yFor(val).toFixed(1);
         return `
-          <line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="rgba(148,163,184,0.16)" stroke-dasharray="3 3" />
-          <text x="${padL - 6}" y="${Number(y) + 4}" text-anchor="end" fill="#94a3b8" font-size="11">${val.toFixed(1)}</text>
+          <line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="rgba(120,113,108,0.22)" stroke-dasharray="3 3" />
+          <text x="${padL - 6}" y="${Number(y) + 4}" text-anchor="end" fill="#78716c" font-size="11">${val.toFixed(1)}</text>
         `;
       })
       .join("");
@@ -1524,7 +1526,7 @@
     const dots = entries
       .map(
         (e, i) =>
-          `<circle cx="${xFor(i).toFixed(1)}" cy="${yFor(e.weight_kg).toFixed(1)}" r="3.5" fill="#38bdf8"><title>${e.logged_date}: ${e.weight_kg} kg (7d průměr: ${e.ma7_kg} kg)</title></circle>`
+          `<circle cx="${xFor(i).toFixed(1)}" cy="${yFor(e.weight_kg).toFixed(1)}" r="3.5" fill="#3b6e8c"><title>${e.logged_date}: ${e.weight_kg} kg (7d průměr: ${e.ma7_kg} kg)</title></circle>`
       )
       .join("");
 
@@ -1534,11 +1536,11 @@
     wrap.innerHTML = `
       <svg class="weight-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
         ${gridLines}
-        ${entries.length > 1 ? `<polyline fill="none" stroke="rgba(56,189,248,0.45)" stroke-width="1.8" points="${dailyPoints}" />` : ""}
-        ${entries.length > 1 ? `<polyline fill="none" stroke="#10b981" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" points="${ma7Points}" />` : ""}
+        ${entries.length > 1 ? `<polyline fill="none" stroke="rgba(59,110,140,0.48)" stroke-width="1.8" points="${dailyPoints}" />` : ""}
+        ${entries.length > 1 ? `<polyline fill="none" stroke="#4a7c59" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" points="${ma7Points}" />` : ""}
         ${dots}
-        <text x="${padL}" y="${H - 5}" fill="#94a3b8" font-size="10">${firstLabel}</text>
-        <text x="${W - padR}" y="${H - 5}" text-anchor="end" fill="#94a3b8" font-size="10">${lastLabel}</text>
+        <text x="${padL}" y="${H - 5}" fill="#78716c" font-size="10">${firstLabel}</text>
+        <text x="${W - padR}" y="${H - 5}" text-anchor="end" fill="#78716c" font-size="10">${lastLabel}</text>
       </svg>`;
 
     recentEl.innerHTML = [...entries]
