@@ -456,6 +456,69 @@
     }
   }
 
+  // --- Live AI Analyzing Animation ---
+
+  let analyzingTimerId = null;
+  let analyzingStepId = null;
+
+  function startAnalyzingAnimation(hasImage) {
+    const card = el("analyzingCard");
+    const stepEl = el("analyzingStepText");
+    const timerEl = el("analyzingTimer");
+    const modelEl = el("analyzingModelLabel");
+    if (!card) return;
+
+    const steps = hasImage
+      ? [
+          "Optimalizuji a odesílám fotku…",
+          "Gemini prohlíží porce na talíři…",
+          "Rozpoznávám jednotlivé ingredience…",
+          "Počítám kalorie, makra a skryté tuky…",
+          "Sestavuji přehlednou tabulku…",
+        ]
+      : [
+          "Rozkládám jídlo na položky…",
+          "Odhaduji gramáže a suroviny…",
+          "Počítám kalorie, cukry a nasycené tuky…",
+          "Sestavuji přehlednou tabulku…",
+        ];
+
+    const modelText =
+      selectedMode === "fast" ? "Gemini 3.5 Flash-Lite ⚡" : "Gemini 4 Hydrogen 🎯";
+    if (modelEl) modelEl.textContent = modelText;
+
+    let stepIdx = 0;
+    const startedAt = performance.now();
+    stepEl.textContent = steps[0];
+    timerEl.textContent = "0.0 s";
+
+    if (hasImage) el("imagePreviewWrap")?.classList.add("scanning");
+    card.classList.remove("hidden");
+    card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+
+    clearInterval(analyzingTimerId);
+    clearInterval(analyzingStepId);
+
+    analyzingTimerId = setInterval(() => {
+      const secs = (performance.now() - startedAt) / 1000;
+      timerEl.textContent = `${secs.toFixed(1)} s`;
+    }, 100);
+
+    analyzingStepId = setInterval(() => {
+      stepIdx = Math.min(stepIdx + 1, steps.length - 1);
+      stepEl.textContent = steps[stepIdx];
+    }, 2200);
+  }
+
+  function stopAnalyzingAnimation() {
+    clearInterval(analyzingTimerId);
+    clearInterval(analyzingStepId);
+    analyzingTimerId = null;
+    analyzingStepId = null;
+    el("analyzingCard")?.classList.add("hidden");
+    el("imagePreviewWrap")?.classList.remove("scanning");
+  }
+
   async function handleAnalyzeSubmit(e) {
     e.preventDefault();
     const text = el("mealTextInput").value.trim();
@@ -470,7 +533,9 @@
 
     const btn = el("analyzeBtn");
     btn.disabled = true;
-    btn.textContent = "⏳ Analyzuji...";
+    btn.textContent = "✨ Pracuji...";
+    closeReviewPanel();
+    startAnalyzingAnimation(Boolean(selectedImageFile));
 
     try {
       const formData = new FormData();
@@ -498,6 +563,7 @@
       errorBox.textContent = err.message;
       errorBox.classList.remove("hidden");
     } finally {
+      stopAnalyzingAnimation();
       btn.disabled = false;
       btn.textContent = "✨ Analyzovat";
     }

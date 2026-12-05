@@ -11,7 +11,7 @@
   <link rel="manifest" href="/static/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=10" />
+  <link rel="stylesheet" href="/static/styles.css?v=11" />
 </head>
 <body>
   <div class="app-shell">
@@ -191,6 +191,32 @@
           </form>
 
           <div id="analyzeError" class="alert alert-error hidden"></div>
+        </div>
+
+        <!-- Live AI Analyzing Card -->
+        <div id="analyzingCard" class="card analyzing-card hidden" aria-live="polite">
+          <div class="analyzing-header">
+            <div class="ai-orb" aria-hidden="true">
+              <div class="ai-orb-ring"></div>
+              <div class="ai-orb-core"></div>
+            </div>
+            <div class="analyzing-text-wrap">
+              <div class="analyzing-title" id="analyzingStepText">Rozkládám jídlo na položky…</div>
+              <div class="analyzing-sub">
+                <span id="analyzingModelLabel">Gemini 4 Hydrogen</span>
+                <span>·</span>
+                <span id="analyzingTimer">0.0 s</span>
+              </div>
+            </div>
+          </div>
+          <div class="analyzing-progress-track">
+            <div class="analyzing-progress-bar"></div>
+          </div>
+          <div class="skeleton-list" aria-hidden="true">
+            <div class="skeleton-row"><span class="sk-line sk-w60"></span><span class="sk-line sk-w20"></span></div>
+            <div class="skeleton-row"><span class="sk-line sk-w45"></span><span class="sk-line sk-w20"></span></div>
+            <div class="skeleton-row"><span class="sk-line sk-w55"></span><span class="sk-line sk-w20"></span></div>
+          </div>
         </div>
 
         <!-- Editable AI Review Panel -->
@@ -492,6 +518,6 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js?v=10"></script>
+  <script src="/static/app.js?v=11"></script>
 </body>
 </html>
