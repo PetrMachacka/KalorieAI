@@ -14,7 +14,7 @@
   <link rel="manifest" href="/static/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=24" />
+  <link rel="stylesheet" href="/static/styles.css?v=25" />
 </head>
 <body>
   <div class="app-shell">
@@ -391,194 +391,289 @@
         </div>
       </section>
 
-      <!-- TAB 4: PROFILE, API KEY & GOALS -->
+      <!-- TAB 4: PROFILE & STRUCTURED SETTINGS -->
       <section id="tab-goals" class="tab-panel">
-        <div class="card">
-          <div class="card-title-row">
-            <h2>Účet & Gemini API klíč</h2>
+        <!-- Compact Profile Header + Search -->
+        <div class="card profile-hero-card">
+          <div class="profile-hero-top">
+            <div>
+              <div class="summary-eyebrow">Účet</div>
+              <div class="profile-hero-name">
+                <strong id="accountUsername">—</strong>
+                <span class="badge" id="accountKeyBadge">Klíč nenastaven</span>
+              </div>
+            </div>
             <button type="button" class="btn btn-secondary btn-sm" id="logoutBtn">Odhlásit se</button>
           </div>
-          <div class="account-meta">
-            <span>Přihlášen jako: <strong id="accountUsername">—</strong></span>
-            <span class="badge" id="accountKeyBadge">Klíč nenastaven</span>
+          <div class="settings-search-wrap">
+            <svg class="ico ico-sm search-ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input
+              type="text"
+              id="settingsSearchInput"
+              placeholder="Hledat v nastavení (cíle, TDEE, voda, API klíč, motiv, export)..."
+              autocomplete="off"
+            />
+            <button type="button" class="icon-btn search-clear-btn hidden" id="settingsSearchClear" title="Vymazat">✕</button>
           </div>
-          <p class="muted small" style="margin: 8px 0 10px;">
-            Každý účet používá vlastní bezplatný Gemini API klíč (v DB je uložen šifrovaně).
-            Získáš ho na <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" class="accent-link">Google AI Studio ↗</a>.
-          </p>
-          <form id="apiKeyForm" class="refine-wrap" style="margin-bottom: 0;">
-            <input type="password" id="accountApiKeyInput" placeholder="Vlož nový Gemini API klíč (AIza...)" autocomplete="off" />
-            <button type="submit" class="btn btn-primary" id="saveApiKeyBtn">Uložit klíč</button>
-          </form>
+        </div>
 
-          <div class="priority-setting-row">
-            <div class="priority-setting-text">
-              <div class="priority-setting-title">Vzhled aplikace</div>
-              <p class="muted small">Přepínej mezi teplým světlým a tmavým režimem.</p>
+        <div id="settingsEmptySearch" class="card muted small hidden" style="text-align: center;">
+          Žádné nastavení neodpovídá hledanému výrazu.
+        </div>
+
+        <!-- Category 1: Nutrition & Goals -->
+        <details class="card settings-group" open data-settings-group="nutrition" data-search="denni cile kalorie kcal bilkoviny sacharidy cukry tuky nasycene vlaknina sul trenink volno preset tdee kalkulacka pohlavi vek vyska vaha aktivita hubnuti nabirani">
+          <summary class="settings-summary">
+            <div class="settings-summary-left">
+              <span class="settings-icon">
+                <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5"/></svg>
+              </span>
+              <div>
+                <h2>Výživa & Denní cíle</h2>
+                <p class="muted small">Presety Volno / Trénink a TDEE kalkulačka</p>
+              </div>
             </div>
-            <div class="mode-toggle" id="themeToggle" role="group" aria-label="Motiv vzhledu">
-              <button type="button" class="mode-btn active" data-theme-choice="light">Světlý</button>
-              <button type="button" class="mode-btn" data-theme-choice="dark">Tmavý</button>
-              <button type="button" class="mode-btn" data-theme-choice="auto">Auto</button>
+            <span class="settings-chevron">▾</span>
+          </summary>
+
+          <div class="settings-body">
+            <div class="settings-subblock" data-search="denni cile kalorie kcal bilkoviny sacharidy cukry tuky nasycene vlaknina sul trenink volno preset">
+              <div class="card-title-row">
+                <h3>Denní cíle</h3>
+                <div class="mode-toggle" id="goalPresetToggle" role="group" aria-label="Preset cílů">
+                  <button type="button" class="mode-btn active" data-goal-preset="rest">Volno</button>
+                  <button type="button" class="mode-btn" data-goal-preset="training">Trénink</button>
+                </div>
+              </div>
+              <form id="goalsForm" class="goals-form">
+                <div class="goals-grid">
+                  <label class="field">
+                    <span>Kalorie (kcal)</span>
+                    <input type="number" id="goalKcal" min="800" max="8000" step="10" required />
+                  </label>
+                  <label class="field">
+                    <span>Bílkoviny (g)</span>
+                    <input type="number" id="goalProtein" min="20" max="500" step="1" required />
+                  </label>
+                  <label class="field">
+                    <span>Sacharidy (g)</span>
+                    <input type="number" id="goalCarbs" min="0" max="1000" step="1" required />
+                  </label>
+                  <label class="field">
+                    <span>Max. cukry (g)</span>
+                    <input type="number" id="goalSugar" min="0" max="300" step="1" required />
+                  </label>
+                  <label class="field">
+                    <span>Tuky (g)</span>
+                    <input type="number" id="goalFat" min="10" max="300" step="1" required />
+                  </label>
+                  <label class="field">
+                    <span>Max. nas. tuky (g)</span>
+                    <input type="number" id="goalSatFat" min="0" max="150" step="1" required />
+                  </label>
+                  <label class="field">
+                    <span>Vláknina (g)</span>
+                    <input type="number" id="goalFiber" min="5" max="100" step="1" required />
+                  </label>
+                  <label class="field">
+                    <span>Max. sůl (g)</span>
+                    <input type="number" id="goalSalt" min="0" max="20" step="0.5" required />
+                  </label>
+                </div>
+                <button type="submit" class="btn btn-primary">Uložit cíle</button>
+                <span id="goalsSavedMsg" class="saved-msg hidden">Uloženo ✓</span>
+              </form>
+            </div>
+
+            <div class="settings-subblock" data-search="tdee kalkulacka prijem bmr pohlavi vek vyska vaha aktivita hubnuti nabirani udrzovani">
+              <h3>Kalkulačka denního příjmu (TDEE)</h3>
+              <p class="muted small" style="margin-top: 3px;">Spočítá doporučené kalorie a makra (Mifflin-St Jeor) a předvyplní formulář výše.</p>
+              <div class="goals-grid">
+                <label class="field">
+                  <span>Pohlaví</span>
+                  <select id="calcSex">
+                    <option value="male">Muž</option>
+                    <option value="female">Žena</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Věk</span>
+                  <input type="number" id="calcAge" value="28" min="14" max="100" />
+                </label>
+                <label class="field">
+                  <span>Výška (cm)</span>
+                  <input type="number" id="calcHeight" value="180" min="120" max="230" />
+                </label>
+                <label class="field">
+                  <span>Váha (kg)</span>
+                  <input type="number" id="calcWeight" value="80" min="35" max="250" />
+                </label>
+                <label class="field">
+                  <span>Aktivita</span>
+                  <select id="calcActivity">
+                    <option value="1.2">Sedavá (málo pohybu)</option>
+                    <option value="1.375">Lehká (1–3× týdně)</option>
+                    <option value="1.55" selected>Střední (3–5× týdně)</option>
+                    <option value="1.725">Vysoká (6–7× týdně)</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Cíl</span>
+                  <select id="calcGoalMode">
+                    <option value="-450">Hubnutí (−450 kcal)</option>
+                    <option value="0" selected>Udržování</option>
+                    <option value="300">Nabírání (+300 kcal)</option>
+                  </select>
+                </label>
+              </div>
+              <button type="button" class="btn btn-secondary" id="calcTdeeBtn" style="margin-top: 8px;">
+                Spočítat a předvyplnit
+              </button>
             </div>
           </div>
+        </details>
 
-          <div class="priority-setting-row">
-            <div class="priority-setting-text">
-              <div class="priority-setting-title">🎯 Model pro režim „Přesný“</div>
-              <p class="muted small">
-                <strong>Gemini 3.6 Flash</strong> podporuje rychlý režim bez dlouhého přemýšlení a je výrazně přesnější než Flash-Lite.
+        <!-- Category 2: Daily Routine -->
+        <details class="card settings-group" data-settings-group="routine" data-search="voda pitny rezim ml suplementy kreatin vitamin omega horcik checklist rutina">
+          <summary class="settings-summary">
+            <div class="settings-summary-left">
+              <span class="settings-icon">
+                <svg class="ico" viewBox="0 0 24 24"><path d="M12 2.7 6.3 10.2A7 7 0 1 0 17.7 10.2Z"/></svg>
+              </span>
+              <div>
+                <h2>Voda & Suplementy</h2>
+                <p class="muted small">Denní cíl vody a vlastní checklist suplementů</p>
+              </div>
+            </div>
+            <span class="settings-chevron">▾</span>
+          </summary>
+
+          <div class="settings-body">
+            <form id="habitsConfigForm" class="settings-subblock" style="border-top: none; padding-top: 0; margin-top: 0;">
+              <div class="goals-grid" style="margin: 0 0 10px;">
+                <label class="field">
+                  <span>Cíl vody (ml)</span>
+                  <input type="number" id="waterGoalInput" min="500" max="10000" step="100" value="2500" />
+                </label>
+                <label class="field" style="grid-column: span 2;">
+                  <span>Suplementy v checklistu (oddělené čárkou)</span>
+                  <input type="text" id="supplementsConfigInput" placeholder="Kreatin 5 g, Vitamín D, Omega-3, Hořčík" />
+                </label>
+              </div>
+              <button type="submit" class="btn btn-primary btn-sm">Uložit vodu a suplementy</button>
+            </form>
+          </div>
+        </details>
+
+        <!-- Category 3: AI & Appearance -->
+        <details class="card settings-group" data-settings-group="ai" data-search="gemini api klic aistudio model flash hydrogen presny vzhled motiv light dark svetly tmavy auto barvy">
+          <summary class="settings-summary">
+            <div class="settings-summary-left">
+              <span class="settings-icon">
+                <svg class="ico" viewBox="0 0 24 24"><path d="M12 3v2M12 19v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M3 12h2M19 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/><circle cx="12" cy="12" r="4"/></svg>
+              </span>
+              <div>
+                <h2>AI & Vzhled</h2>
+                <p class="muted small">Gemini API klíč, výběr modelu a světlý/tmavý režim</p>
+              </div>
+            </div>
+            <span class="settings-chevron">▾</span>
+          </summary>
+
+          <div class="settings-body">
+            <div class="settings-subblock" style="border-top: none; padding-top: 0; margin-top: 0;" data-search="gemini api klic aistudio">
+              <h3>Gemini API klíč</h3>
+              <p class="muted small" style="margin: 4px 0 10px;">
+                Každý účet používá vlastní bezplatný Gemini API klíč (v DB je uložen šifrovaně).
+                Získáš ho na <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" class="accent-link">Google AI Studio ↗</a>.
               </p>
+              <form id="apiKeyForm" class="refine-wrap" style="margin-bottom: 0;">
+                <input type="password" id="accountApiKeyInput" placeholder="Vlož nový Gemini API klíč (AIza...)" autocomplete="off" />
+                <button type="submit" class="btn btn-primary" id="saveApiKeyBtn">Uložit klíč</button>
+              </form>
             </div>
-            <select id="accurateModelSelect" style="width: auto; min-width: 185px;">
-              <option value="gemini-3.6-flash">Gemini 3.6 Flash (doporučeno)</option>
-              <option value="gemini-3.8-flash">Gemini 3.8 Flash</option>
-              <option value="gemini-4-hydrogen">Gemini 4 Hydrogen</option>
-            </select>
-          </div>
 
-          <form id="habitsConfigForm" class="habits-config-form">
-            <div class="goals-grid" style="margin: 0;">
-              <label class="field">
-                <span>Cíl vody (ml)</span>
-                <input type="number" id="waterGoalInput" min="500" max="10000" step="100" value="2500" />
-              </label>
-              <label class="field" style="grid-column: span 2;">
-                <span>Suplementy v checklistu (oddělené čárkou)</span>
-                <input type="text" id="supplementsConfigInput" placeholder="Kreatin 5 g, Vitamín D, Omega-3, Hořčík" />
-              </label>
+            <div class="settings-subblock" data-search="vzhled motiv light dark svetly tmavy auto tema">
+              <div class="setting-inline-row">
+                <div>
+                  <h3>Vzhled aplikace</h3>
+                  <p class="muted small">Teplý světlý nebo tmavý režim.</p>
+                </div>
+                <div class="mode-toggle" id="themeToggle" role="group" aria-label="Motiv vzhledu">
+                  <button type="button" class="mode-btn active" data-theme-choice="light">Světlý</button>
+                  <button type="button" class="mode-btn" data-theme-choice="dark">Tmavý</button>
+                  <button type="button" class="mode-btn" data-theme-choice="auto">Auto</button>
+                </div>
+              </div>
             </div>
-            <button type="submit" class="btn btn-secondary btn-sm" style="margin-top: 8px;">Uložit vodu a suplementy</button>
-          </form>
-        </div>
 
-        <div class="card" id="installCard">
-          <div class="card-title-row">
-            <h2>Aplikace v telefonu</h2>
-            <span class="badge hidden" id="installedBadge">Nainstalováno ✓</span>
-          </div>
-          <p class="muted small" id="installHelpText" style="margin-bottom: 10px;">
-            Nainstaluj si Kalorie AI na plochu telefonu (Android i iOS) pro rychlé spouštění na celou obrazovku.
-          </p>
-          <button type="button" class="btn btn-primary" id="installAppBtn">
-            📲 Nainstalovat aplikaci
-          </button>
-        </div>
-
-        <div class="card">
-          <div class="card-title-row">
-            <h2>Denní cíle</h2>
-            <div class="mode-toggle" id="goalPresetToggle" role="group" aria-label="Preset cílů">
-              <button type="button" class="mode-btn active" data-goal-preset="rest">Volno</button>
-              <button type="button" class="mode-btn" data-goal-preset="training">Trénink</button>
+            <div class="settings-subblock" data-search="model gemini flash hydrogen presny rychly">
+              <div class="setting-inline-row">
+                <div>
+                  <h3>Model pro režim „Přesný“</h3>
+                  <p class="muted small">Gemini 3.6 Flash je nejrychlejší přesný model bez dlouhého přemýšlení.</p>
+                </div>
+                <select id="accurateModelSelect" style="width: auto; min-width: 185px;">
+                  <option value="gemini-3.6-flash">Gemini 3.6 Flash (doporučeno)</option>
+                  <option value="gemini-3.8-flash">Gemini 3.8 Flash</option>
+                  <option value="gemini-4-hydrogen">Gemini 4 Hydrogen</option>
+                </select>
+              </div>
             </div>
           </div>
-          <form id="goalsForm" class="goals-form">
-            <div class="goals-grid">
-              <label class="field">
-                <span>Kalorie (kcal)</span>
-                <input type="number" id="goalKcal" min="800" max="8000" step="10" required />
-              </label>
-              <label class="field">
-                <span>Bílkoviny (g)</span>
-                <input type="number" id="goalProtein" min="20" max="500" step="1" required />
-              </label>
-              <label class="field">
-                <span>Sacharidy (g)</span>
-                <input type="number" id="goalCarbs" min="0" max="1000" step="1" required />
-              </label>
-              <label class="field">
-                <span>Max. cukry (g)</span>
-                <input type="number" id="goalSugar" min="0" max="300" step="1" required />
-              </label>
-              <label class="field">
-                <span>Tuky (g)</span>
-                <input type="number" id="goalFat" min="10" max="300" step="1" required />
-              </label>
-              <label class="field">
-                <span>Max. nas. tuky (g)</span>
-                <input type="number" id="goalSatFat" min="0" max="150" step="1" required />
-              </label>
-              <label class="field">
-                <span>Vláknina (g)</span>
-                <input type="number" id="goalFiber" min="5" max="100" step="1" required />
-              </label>
-              <label class="field">
-                <span>Max. sůl (g)</span>
-                <input type="number" id="goalSalt" min="0" max="20" step="0.5" required />
-              </label>
+        </details>
+
+        <!-- Category 4: App & Data -->
+        <details class="card settings-group" data-settings-group="data" data-search="aplikace telefon pwa instalace plocha export import zaloha csv excel json data">
+          <summary class="settings-summary">
+            <div class="settings-summary-left">
+              <span class="settings-icon">
+                <svg class="ico" viewBox="0 0 24 24"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+              </span>
+              <div>
+                <h2>Aplikace & Záloha dat</h2>
+                <p class="muted small">Instalace do telefonu, export CSV/JSON a import zálohy</p>
+              </div>
             </div>
-            <button type="submit" class="btn btn-primary">Uložit cíle</button>
-            <span id="goalsSavedMsg" class="saved-msg hidden">Uloženo ✓</span>
-          </form>
-        </div>
+            <span class="settings-chevron">▾</span>
+          </summary>
 
-        <div class="card">
-          <h2>Kalkulačka denního příjmu (TDEE)</h2>
-          <p class="muted small">Spočítá doporučené kalorie a makra (Mifflin-St Jeor) a předvyplní formulář výše.</p>
-          <div class="goals-grid">
-            <label class="field">
-              <span>Pohlaví</span>
-              <select id="calcSex">
-                <option value="male">Muž</option>
-                <option value="female">Žena</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>Věk</span>
-              <input type="number" id="calcAge" value="28" min="14" max="100" />
-            </label>
-            <label class="field">
-              <span>Výška (cm)</span>
-              <input type="number" id="calcHeight" value="180" min="120" max="230" />
-            </label>
-            <label class="field">
-              <span>Váha (kg)</span>
-              <input type="number" id="calcWeight" value="80" min="35" max="250" />
-            </label>
-            <label class="field">
-              <span>Aktivita</span>
-              <select id="calcActivity">
-                <option value="1.2">Sedavá (málo pohybu)</option>
-                <option value="1.375">Lehká (1–3× týdně)</option>
-                <option value="1.55" selected>Střední (3–5× týdně)</option>
-                <option value="1.725">Vysoká (6–7× týdně)</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>Cíl</span>
-              <select id="calcGoalMode">
-                <option value="-450">Hubnutí (−450 kcal)</option>
-                <option value="0" selected>Udržování</option>
-                <option value="300">Nabírání (+300 kcal)</option>
-              </select>
-            </label>
-          </div>
-          <button type="button" class="btn btn-secondary" id="calcTdeeBtn" style="margin-top: 12px;">
-            Spočítat a předvyplnit
-          </button>
-        </div>
+          <div class="settings-body">
+            <div class="settings-subblock" id="installCard" style="border-top: none; padding-top: 0; margin-top: 0;" data-search="aplikace telefon pwa instalace plocha android iphone">
+              <div class="card-title-row" style="margin-bottom: 6px;">
+                <h3>Aplikace v telefonu</h3>
+                <span class="badge hidden" id="installedBadge">Nainstalováno ✓</span>
+              </div>
+              <p class="muted small" id="installHelpText" style="margin-bottom: 10px;">
+                Nainstaluj si Kalorie AI na plochu telefonu (Android i iOS) pro rychlé spouštění na celou obrazovku.
+              </p>
+              <button type="button" class="btn btn-secondary" id="installAppBtn">
+                Nainstalovat aplikaci
+              </button>
+            </div>
 
-        <div class="card">
-          <h2>Export & Import zálohy</h2>
-          <p class="muted small" style="margin: 6px 0 12px;">
-            Stáhni si historii jídel do Excelu (CSV) nebo kompletní zálohu účtu (JSON), kterou můžeš kdykoli znovu naimportovat.
-          </p>
-          <div class="export-btns">
-            <a class="btn btn-secondary" href="/api/export?format=csv" download>⬇ Export CSV (Excel)</a>
-            <a class="btn btn-secondary" href="/api/export?format=json" download>⬇ Export JSON (záloha)</a>
+            <div class="settings-subblock" data-search="export import zaloha csv excel json data">
+              <h3>Export & Import zálohy</h3>
+              <p class="muted small" style="margin: 4px 0 10px;">
+                Stáhni si historii jídel do Excelu (CSV) nebo kompletní zálohu účtu (JSON), kterou můžeš kdykoli znovu naimportovat.
+              </p>
+              <div class="export-btns">
+                <a class="btn btn-secondary" href="/api/export?format=csv" download>⬇ Export CSV (Excel)</a>
+                <a class="btn btn-secondary" href="/api/export?format=json" download>⬇ Export JSON (záloha)</a>
+              </div>
+              <div class="import-box">
+                <label class="checkbox-label" style="margin-bottom: 8px; font-size: 0.82rem; color: var(--muted);">
+                  <input type="checkbox" id="importReplaceCheck" />
+                  <span>Přepsat stávající data (jinak se jen sloučí bez duplicit)</span>
+                </label>
+                <label class="btn btn-primary" style="width: 100%;" id="importJsonBtn">
+                  ⬆ Importovat JSON zálohu
+                  <input type="file" id="importJsonInput" accept=".json,application/json" hidden />
+                </label>
+              </div>
+            </div>
           </div>
-          <div class="import-box">
-            <label class="checkbox-label" style="margin-bottom: 8px; font-size: 0.82rem; color: var(--muted);">
-              <input type="checkbox" id="importReplaceCheck" />
-              <span>Přepsat stávající data (jinak se jen sloučí bez duplicit)</span>
-            </label>
-            <label class="btn btn-primary" style="width: 100%;" id="importJsonBtn">
-              ⬆ Importovat JSON zálohu
-              <input type="file" id="importJsonInput" accept=".json,application/json" hidden />
-            </label>
-          </div>
-        </div>
+        </details>
       </section>
     </main>
 
@@ -678,6 +773,6 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js?v=24"></script>
+  <script src="/static/app.js?v=25"></script>
 </body>
 </html>

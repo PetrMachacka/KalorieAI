@@ -1848,6 +1848,55 @@
     }
   }
 
+  function normalizeSearchText(str) {
+    return String(str || "")
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .trim();
+  }
+
+  function filterSettings(rawQuery) {
+    const q = normalizeSearchText(rawQuery);
+    el("settingsSearchClear")?.classList.toggle("hidden", !q);
+    const groups = document.querySelectorAll(".settings-group");
+    let anyVisible = false;
+
+    groups.forEach((group) => {
+      if (!q) {
+        group.classList.remove("hidden");
+        group.querySelectorAll(".settings-subblock").forEach((sb) => sb.classList.remove("hidden"));
+        anyVisible = true;
+        return;
+      }
+
+      const groupHaystack = normalizeSearchText(
+        `${group.dataset.search || ""} ${group.querySelector(".settings-summary")?.textContent || ""}`
+      );
+      const subblocks = Array.from(group.querySelectorAll(".settings-subblock"));
+      let matchedSub = false;
+
+      subblocks.forEach((sb) => {
+        const sbHaystack = normalizeSearchText(`${sb.dataset.search || ""} ${sb.textContent || ""}`);
+        const hit = sbHaystack.includes(q);
+        sb.classList.toggle("hidden", !hit);
+        if (hit) matchedSub = true;
+      });
+
+      const groupMatch = matchedSub || groupHaystack.includes(q);
+      if (groupMatch && !matchedSub) {
+        subblocks.forEach((sb) => sb.classList.remove("hidden"));
+      }
+      group.classList.toggle("hidden", !groupMatch);
+      if (groupMatch) {
+        group.open = true;
+        anyVisible = true;
+      }
+    });
+
+    el("settingsEmptySearch")?.classList.toggle("hidden", anyVisible);
+  }
+
   // --- Wire Events ---
 
   el("prevDayBtn").addEventListener("click", () => setDate(shiftDate(currentDate, -1)));
@@ -2011,7 +2060,15 @@
   updateInstallUI();
   el("goToApiKeyBtn")?.addEventListener("click", () => {
     switchTab("goals");
+    const aiGroup = document.querySelector('[data-settings-group="ai"]');
+    if (aiGroup) aiGroup.open = true;
     el("accountApiKeyInput")?.focus();
+  });
+  el("settingsSearchInput")?.addEventListener("input", (e) => filterSettings(e.target.value));
+  el("settingsSearchClear")?.addEventListener("click", () => {
+    el("settingsSearchInput").value = "";
+    filterSettings("");
+    el("settingsSearchInput").focus();
   });
   document.querySelectorAll(".auth-tab").forEach((tab) => {
     tab.addEventListener("click", () => setAuthMode(tab.dataset.authMode));
