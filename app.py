@@ -363,6 +363,7 @@ async def analyze_meal(
         "model": result.model,
         "service_tier": result.service_tier,
         "priority_fallback": result.priority_fallback,
+        "model_fallback": result.model_fallback,
     }
 
 
@@ -400,6 +401,7 @@ async def refine_meal(payload: RefineRequest, user: dict[str, Any] = Depends(req
         "model": result.model,
         "service_tier": result.service_tier,
         "priority_fallback": result.priority_fallback,
+        "model_fallback": result.model_fallback,
     }
 
 

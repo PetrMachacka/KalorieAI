@@ -1,4 +1,4 @@
-"""Gemini Interactions API client for multimodal meal nutrition analysis."""
+"""Gemini Interactions API client for multimodal meal nutrition analysis with fail-fast resilience."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Optional
 
+import httpx2 as httpx
 from google import genai
 
 from .prompts import SYSTEM_INSTRUCTION
@@ -20,8 +21,11 @@ logger = logging.getLogger("uvicorn.error")
 
 DEFAULT_MODEL = "gemini-4-hydrogen"
 DEFAULT_THINKING_LEVEL = "low"
-DEFAULT_TIMEOUT_SECONDS = 30.0
-DEFAULT_MAX_ATTEMPTS = 2
+FALLBACK_MODEL = "gemini-3.5-flash-lite"
+FALLBACK_THINKING_LEVEL = "low"
+
+# Fail-fast per-attempt timeout: normal calls finish in 4-12s, so >18s usually means a stalled node/socket.
+DEFAULT_ATTEMPT_TIMEOUT_SECONDS = 18.0
 
 AnalysisMode = Literal["accurate", "fast"]
 
@@ -40,6 +44,7 @@ class AnalysisResult:
     model: str
     service_tier: str = "standard"
     priority_fallback: bool = False
+    model_fallback: bool = False
 
 
 def _load_image_as_content(image_path: str | Path) -> dict[str, Any]:
@@ -70,6 +75,29 @@ def _image_bytes_as_content(image_bytes: bytes, mime_type: str = "image/jpeg") -
     }
 
 
+def _is_non_retryable_client_error(exc: Exception) -> bool:
+    """Return True for hard 4xx errors like invalid API key that should not be retried."""
+    status_code = getattr(exc, "status_code", None)
+    msg = str(exc).lower()
+    if "api_key_invalid" in msg or "api key not valid" in msg:
+        return True
+    if status_code in (401, 404):
+        return True
+    return False
+
+
+def _is_priority_tier_error(exc: Exception) -> bool:
+    status_code = getattr(exc, "status_code", None)
+    msg = str(exc).lower()
+    return (
+        status_code in (400, 403, 429)
+        or "priority" in msg
+        or "service_tier" in msg
+        or "billing" in msg
+        or "paid" in msg
+    )
+
+
 class MealAnalyzer:
     """Analyzes text and/or meal photos into structured nutrition data via Gemini."""
 
@@ -78,21 +106,30 @@ class MealAnalyzer:
         api_key: Optional[str] = None,
         model: Optional[str] = None,
         thinking_level: Optional[str] = None,
-        timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
-        max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+        timeout_seconds: float = DEFAULT_ATTEMPT_TIMEOUT_SECONDS,
     ) -> None:
+        self._api_key = api_key
         self.model = model or os.getenv("GEMINI_MODEL", DEFAULT_MODEL)
         self.thinking_level = thinking_level or os.getenv(
             "GEMINI_THINKING_LEVEL", DEFAULT_THINKING_LEVEL
         )
         self.timeout_seconds = float(os.getenv("GEMINI_TIMEOUT_SECONDS", str(timeout_seconds)))
-        self.max_attempts = max(1, max_attempts)
-        self.client = genai.Client(api_key=api_key) if api_key else genai.Client()
+        self.client = self._new_client()
         self._response_format: dict[str, Any] = {
             "type": "text",
             "mime_type": "application/json",
             "schema": MealAnalysis.model_json_schema(),
         }
+
+    def _new_client(self) -> genai.Client:
+        return genai.Client(api_key=self._api_key) if self._api_key else genai.Client()
+
+    def _reset_client(self) -> None:
+        """Drop potentially stale keep-alive sockets after a timeout/network error."""
+        self.client = self._new_client()
+
+    def _build_timeout(self, read_seconds: float) -> Any:
+        return httpx.Timeout(connect=5.0, read=read_seconds, write=10.0, pool=5.0)
 
     def resolve_model_config(self, mode: Optional[AnalysisMode] = None) -> tuple[str, str]:
         """Return (model_name, thinking_level) for the requested mode or default config."""
@@ -100,68 +137,74 @@ class MealAnalyzer:
             return MODE_PRESETS[mode]
         return self.model, self.thinking_level
 
-    def _create_with_retry(self, **kwargs: Any) -> Any:
-        """Call interactions.create with a per-attempt timeout and fast retry on transient stalls."""
+    def _call_resilient(
+        self,
+        *,
+        model_name: str,
+        thinking_level: str,
+        use_priority: bool,
+        allow_model_fallback: bool,
+        **kwargs: Any,
+    ) -> tuple[Any, str, str, bool, bool]:
+        """Execute interactions.create with fail-fast timeout, fresh-socket retry, and model fallback.
+
+        Returns (interaction, actual_model, actual_tier, priority_fallback, model_fallback).
+        """
+        priority_fallback = False
+
+        # Plan up to 3 fast attempts (total worst-case ~51s, well under 75s client timeout):
+        # 1) Requested model (with priority if enabled)
+        # 2) Fresh-socket retry on requested model (standard tier)
+        # 3) Safety-net fallback to gemini-3.5-flash-lite if primary model is stalling
+        attempts: list[tuple[str, str, Optional[str], float, bool]] = []
+        if use_priority:
+            attempts.append((model_name, thinking_level, "priority", self.timeout_seconds, False))
+            attempts.append((model_name, thinking_level, None, self.timeout_seconds, False))
+        else:
+            attempts.append((model_name, thinking_level, None, self.timeout_seconds, False))
+            attempts.append((model_name, thinking_level, None, self.timeout_seconds, False))
+
+        if allow_model_fallback and model_name != FALLBACK_MODEL:
+            attempts.append((FALLBACK_MODEL, FALLBACK_THINKING_LEVEL, None, 15.0, True))
+
         last_exc: Optional[Exception] = None
-        for attempt in range(1, self.max_attempts + 1):
+        for idx, (m_name, t_level, tier, read_timeout, is_model_fb) in enumerate(attempts, start=1):
             t0 = time.monotonic()
+            call_kwargs: dict[str, Any] = {
+                "model": m_name,
+                "generation_config": {"thinking_level": t_level},
+                "timeout": self._build_timeout(read_timeout),
+                **kwargs,
+            }
+            if tier:
+                call_kwargs["service_tier"] = tier
+
             try:
-                return self.client.interactions.create(
-                    timeout=self.timeout_seconds,
-                    **kwargs,
-                )
+                interaction = self.client.interactions.create(**call_kwargs)
+                return interaction, m_name, (tier or "standard"), priority_fallback, is_model_fb
             except Exception as exc:
                 last_exc = exc
                 elapsed = time.monotonic() - t0
-                # Do not retry obvious 4xx client errors (bad key, invalid argument)
-                status_code = getattr(exc, "status_code", None)
-                if status_code is not None and 400 <= status_code < 500 and status_code != 429:
+                if _is_non_retryable_client_error(exc):
                     raise
-                if attempt < self.max_attempts:
-                    logger.warning(
-                        "Gemini attempt %d/%d failed after %.1fs (%s) — retrying...",
-                        attempt,
-                        self.max_attempts,
-                        elapsed,
-                        type(exc).__name__,
-                    )
-                    time.sleep(0.5)
-                else:
-                    raise
+                if tier == "priority" and _is_priority_tier_error(exc):
+                    priority_fallback = True
+                logger.warning(
+                    "Gemini attempt %d/%d failed after %.1fs (model=%s, tier=%s, err=%s)",
+                    idx,
+                    len(attempts),
+                    elapsed,
+                    m_name,
+                    tier or "standard",
+                    type(exc).__name__,
+                )
+                if idx < len(attempts):
+                    # Reset client to clear any stale HTTP keep-alive connection before retrying
+                    self._reset_client()
+                    time.sleep(0.25)
+
         assert last_exc is not None
         raise last_exc
-
-    def _create_with_priority_fallback(
-        self,
-        *,
-        use_priority: bool,
-        **kwargs: Any,
-    ) -> tuple[Any, str, bool]:
-        """Try Priority inference when requested, falling back to standard on Free Tier errors."""
-        if not use_priority:
-            return self._create_with_retry(**kwargs), "standard", False
-
-        try:
-            interaction = self._create_with_retry(service_tier="priority", **kwargs)
-            return interaction, "priority", False
-        except Exception as exc:
-            status_code = getattr(exc, "status_code", None)
-            msg = str(exc).lower()
-            is_tier_error = (
-                status_code in (400, 403, 429)
-                or "priority" in msg
-                or "service_tier" in msg
-                or "billing" in msg
-                or "paid" in msg
-            )
-            if not is_tier_error:
-                raise
-            logger.warning(
-                "Priority tier unavailable (%s) — falling back to standard tier",
-                type(exc).__name__,
-            )
-            interaction = self._create_with_retry(**kwargs)
-            return interaction, "standard", True
 
     def analyze(
         self,
@@ -195,12 +238,13 @@ class MealAnalyzer:
         elif image_bytes is not None:
             content_parts.append(_image_bytes_as_content(image_bytes, image_mime_type))
 
-        interaction, actual_tier, fell_back = self._create_with_priority_fallback(
+        interaction, actual_model, actual_tier, prio_fb, model_fb = self._call_resilient(
+            model_name=model_name,
+            thinking_level=thinking_level,
             use_priority=use_priority,
-            model=model_name,
+            allow_model_fallback=True,
             system_instruction=SYSTEM_INSTRUCTION,
             input=content_parts,
-            generation_config={"thinking_level": thinking_level},
             response_format=self._response_format,
         )
 
@@ -211,9 +255,10 @@ class MealAnalyzer:
         return AnalysisResult(
             analysis=analysis,
             interaction_id=interaction.id,
-            model=model_name,
+            model=actual_model,
             service_tier=actual_tier,
-            priority_fallback=fell_back,
+            priority_fallback=prio_fb,
+            model_fallback=model_fb,
         )
 
     def refine(
@@ -230,13 +275,14 @@ class MealAnalyzer:
 
         model_name, thinking_level = self.resolve_model_config(mode)
 
-        interaction, actual_tier, fell_back = self._create_with_priority_fallback(
+        interaction, actual_model, actual_tier, prio_fb, model_fb = self._call_resilient(
+            model_name=model_name,
+            thinking_level=thinking_level,
             use_priority=use_priority,
-            model=model_name,
+            allow_model_fallback=True,
             system_instruction=SYSTEM_INSTRUCTION,
             input=correction_text.strip(),
             previous_interaction_id=previous_interaction_id,
-            generation_config={"thinking_level": thinking_level},
             response_format=self._response_format,
         )
 
@@ -247,7 +293,8 @@ class MealAnalyzer:
         return AnalysisResult(
             analysis=analysis,
             interaction_id=interaction.id,
-            model=model_name,
+            model=actual_model,
             service_tier=actual_tier,
-            priority_fallback=fell_back,
+            priority_fallback=prio_fb,
+            model_fallback=model_fb,
         )

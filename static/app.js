@@ -434,7 +434,7 @@
 
   // --- AI Analyze & Review Flow ---
 
-  async function compressImageFile(file, maxDim = 1280, quality = 0.85) {
+  async function compressImageFile(file, maxDim = 1024, quality = 0.8) {
     try {
       const bitmap = await createImageBitmap(file);
       const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
@@ -547,7 +547,9 @@
       }
 
       const res = await api("/api/analyze", { method: "POST", body: formData });
-      if (res.priority_fallback) {
+      if (res.model_fallback) {
+        showToast("Hydrogen byl přetížený — použito rychlé záložní vyhodnocení ⚡");
+      } else if (res.priority_fallback) {
         showToast("Priority není pro tvůj klíč dostupné (Free Tier) — použita standardní fronta.");
       }
       openReviewPanel({
