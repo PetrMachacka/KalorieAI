@@ -196,12 +196,12 @@ body {
   pointer-events: none;
 }
 
-.topbar-search input {
+.topbar-search input[type="text"] {
   width: 100%;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 999px;
-  padding: 7px 30px 7px 32px;
+  padding: 7px 30px 7px 34px;
   font-size: 0.85rem;
   box-shadow: 0 1px 2px rgba(28, 25, 23, 0.04);
 }
