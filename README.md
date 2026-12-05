@@ -43,3 +43,4 @@ Jakmile poběží na HTTPS adrese (např. `https://kalorie-ai.up.railway.app`):
 
 ## Budoucí vydání na App Store a Google Play
 Backend (`app.py`) už funguje jako čisté REST API s podporou `Authorization: Bearer <token>` a `CORS_ORIGINS`. Až se rozhodneš jít na **App Store / Google Play**, stačí nad stejným API zabalit UI přes **Capacitor** (nebo napsat nativního klienta ve Flutteru) bez přepisování backendu a Gemini logiky.
+# KalorieAI
