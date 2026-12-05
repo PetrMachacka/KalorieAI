@@ -1193,19 +1193,19 @@ select:focus {
   cursor: pointer;
 }
 
-/* Meal Slots (Compact Accordion) */
+/* Meal Slots (Clear Visual Hierarchy & Aligned Macros) */
 .meals-container {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 
 .slot-card {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 15px;
+  border-radius: 16px;
   overflow: hidden;
-  box-shadow: 0 1px 2px rgba(28, 25, 23, 0.03);
+  box-shadow: var(--shadow-card);
 }
 
 .slot-empty-card {
@@ -1214,41 +1214,89 @@ select:focus {
 
 .slot-header {
   width: 100%;
-  background: transparent;
+  background: var(--surface-2);
   border: none;
   color: inherit;
   font: inherit;
-  padding: 12px 15px;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 10px;
+  padding: 11px 15px 10px;
+  display: block;
   cursor: pointer;
   text-align: left;
   transition: background 0.15s ease;
 }
 
 .slot-header:hover {
-  background: var(--surface-2);
+  background: var(--surface-hover);
 }
 
-.slot-header-left {
+.slot-header-main {
   display: flex;
-  align-items: baseline;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.slot-header-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
   gap: 10px;
-  flex-wrap: wrap;
 }
 
 .slot-header h3 {
   font-family: var(--font-display);
   font-size: 0.98rem;
-  font-weight: 600;
+  font-weight: 700;
+  letter-spacing: -0.01em;
 }
 
-.slot-macros {
+.slot-macros-row {
+  display: grid;
+  grid-template-columns: 78px 86px 82px;
+  gap: 6px;
+  align-items: center;
+}
+
+.slot-macro-col {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.75rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.slot-macro-col b {
+  color: var(--text);
+  font-weight: 700;
+}
+
+.slot-macros-empty {
   font-size: 0.75rem;
   color: var(--muted);
 }
+
+.m-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.m-dot.p { background: var(--protein); }
+.m-dot.c { background: var(--carbs); }
+.m-dot.f { background: var(--fat); }
+
+.slot-macro-strip {
+  display: flex;
+  height: 3px;
+  width: 100%;
+  background: var(--border);
+}
+
+.slot-macro-strip .strip-p { background: var(--protein); }
+.slot-macro-strip .strip-c { background: var(--carbs); }
+.slot-macro-strip .strip-f { background: var(--fat); }
 
 .slot-header-right {
   display: flex;
@@ -1258,8 +1306,8 @@ select:focus {
 }
 
 .slot-kcal {
-  font-size: 0.88rem;
-  font-weight: 700;
+  font-size: 0.92rem;
+  font-weight: 800;
   color: var(--accent);
 }
 
@@ -1269,7 +1317,7 @@ select:focus {
 }
 
 .slot-body {
-  border-top: 1px solid var(--border);
+  background: var(--surface);
 }
 
 .meal-entry {
@@ -1286,7 +1334,7 @@ select:focus {
   border: none;
   color: inherit;
   font: inherit;
-  padding: 10px 15px;
+  padding: 10px 15px 10px 18px;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -1296,12 +1344,13 @@ select:focus {
 }
 
 .meal-summary-row:hover {
-  background: rgba(240, 235, 224, 0.5);
+  background: rgba(240, 235, 224, 0.35);
 }
 
 .meal-summary-title {
-  font-weight: 600;
-  font-size: 0.9rem;
+  font-weight: 500;
+  font-size: 0.89rem;
+  color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1312,13 +1361,18 @@ select:focus {
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
-  font-size: 0.85rem;
-  color: var(--text);
+}
+
+.meal-summary-kcal {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--muted);
 }
 
 .meal-details-drawer {
-  padding: 0 15px 12px;
+  padding: 2px 15px 12px 18px;
   background: var(--surface-2);
+  border-top: 1px dashed var(--border);
 }
 
 .meal-details-top {
@@ -1335,9 +1389,18 @@ select:focus {
 }
 
 .meal-entry-macros {
-  font-size: 0.8rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 0.79rem;
   color: var(--text);
-  font-weight: 500;
+  font-weight: 600;
+}
+
+.inline-m {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 
 .meal-entry-micros {

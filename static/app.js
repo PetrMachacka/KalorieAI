@@ -458,10 +458,28 @@
         const slotF = slotMeals.reduce((sum, m) => sum + m.total_fat_g, 0);
         const isSlotCollapsed = collapsedSlots.has(slot.key);
 
+        const totalMacroKcal = slotP * 4 + slotC * 4 + slotF * 9;
+        const pPct = totalMacroKcal > 0 ? ((slotP * 4) / totalMacroKcal) * 100 : 0;
+        const cPct = totalMacroKcal > 0 ? ((slotC * 4) / totalMacroKcal) * 100 : 0;
+        const fPct = totalMacroKcal > 0 ? ((slotF * 9) / totalMacroKcal) * 100 : 0;
+
         const macroSub =
           slotMeals.length > 0
-            ? `<span class="slot-macros">B ${Math.round(slotP)} · S ${Math.round(slotC)} · T ${Math.round(slotF)}</span>`
-            : `<span class="slot-macros">Prázdné</span>`;
+            ? `<div class="slot-macros-row">
+                <span class="slot-macro-col"><i class="m-dot p"></i>Bíl. <b>${Math.round(slotP)}g</b></span>
+                <span class="slot-macro-col"><i class="m-dot c"></i>Sach. <b>${Math.round(slotC)}g</b></span>
+                <span class="slot-macro-col"><i class="m-dot f"></i>Tuky <b>${Math.round(slotF)}g</b></span>
+              </div>`
+            : `<div class="slot-macros-empty">Zatím nic nezapsáno</div>`;
+
+        const macroStrip =
+          totalMacroKcal > 0
+            ? `<div class="slot-macro-strip" aria-hidden="true">
+                <span class="strip-p" style="width:${pPct.toFixed(1)}%"></span>
+                <span class="strip-c" style="width:${cPct.toFixed(1)}%"></span>
+                <span class="strip-f" style="width:${fPct.toFixed(1)}%"></span>
+              </div>`
+            : "";
 
         const body =
           slotMeals.length === 0 || isSlotCollapsed
@@ -474,7 +492,7 @@
             <button type="button" class="meal-summary-row" data-toggle-meal="${m.id}">
               <span class="meal-summary-title">${escapeHtml(m.meal_name)}</span>
               <span class="meal-summary-right">
-                <strong>${Math.round(m.total_kcal)} kcal</strong>
+                <span class="meal-summary-kcal">${Math.round(m.total_kcal)} kcal</span>
                 <span class="chevron">${isExpanded ? "▴" : "▾"}</span>
               </span>
             </button>
@@ -485,9 +503,9 @@
               <div class="meal-details-top">
                 <div>
                   <div class="meal-entry-macros">
-                    B ${m.total_protein_g.toFixed(1)} g ·
-                    S ${m.total_carbs_g.toFixed(1)} g ·
-                    T ${m.total_fat_g.toFixed(1)} g
+                    <span class="inline-m"><i class="m-dot p"></i>Bílkoviny ${m.total_protein_g.toFixed(1)} g</span>
+                    <span class="inline-m"><i class="m-dot c"></i>Sacharidy ${m.total_carbs_g.toFixed(1)} g</span>
+                    <span class="inline-m"><i class="m-dot f"></i>Tuky ${m.total_fat_g.toFixed(1)} g</span>
                   </div>
                   <div class="meal-entry-micros detail-only">
                     Cukry ${(m.total_sugar_g || 0).toFixed(1)} g ·
@@ -523,15 +541,18 @@
         return `
         <div class="slot-card ${slotMeals.length === 0 ? "slot-empty-card" : ""}">
           <button type="button" class="slot-header" data-toggle-slot="${slot.key}">
-            <div class="slot-header-left">
-              <h3>${slot.label}</h3>
+            <div class="slot-header-main">
+              <div class="slot-header-top">
+                <h3>${slot.label}</h3>
+                <div class="slot-header-right">
+                  <span class="slot-kcal">${Math.round(slotKcal)} kcal</span>
+                  ${slotMeals.length > 0 ? `<span class="chevron">${isSlotCollapsed ? "▾" : "▴"}</span>` : ""}
+                </div>
+              </div>
               ${macroSub}
             </div>
-            <div class="slot-header-right">
-              <span class="slot-kcal">${Math.round(slotKcal)} kcal</span>
-              ${slotMeals.length > 0 ? `<span class="chevron">${isSlotCollapsed ? "▾" : "▴"}</span>` : ""}
-            </div>
           </button>
+          ${macroStrip}
           ${body}
         </div>`;
       })
