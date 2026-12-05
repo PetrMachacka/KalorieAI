@@ -91,6 +91,7 @@ def _public_user(user: dict[str, Any]) -> dict[str, Any]:
         "has_api_key": bool(api_key),
         "api_key_source": source,
         "api_key_hint": mask_api_key(api_key) if source == "user" else ("server .env" if source == "server_fallback" else None),
+        "use_priority": bool(user.get("use_priority", False)),
     }
 
 
@@ -165,6 +166,10 @@ class LoginRequest(BaseModel):
 
 class ApiKeyUpdateRequest(BaseModel):
     gemini_api_key: str = Field(default="")
+
+
+class PreferencesUpdateRequest(BaseModel):
+    use_priority: bool = False
 
 
 class RefineRequest(BaseModel):
@@ -282,6 +287,12 @@ def update_api_key(payload: ApiKeyUpdateRequest, user: dict[str, Any] = Depends(
     return {"user": _public_user(updated)}
 
 
+@app.put("/api/account/preferences")
+def update_preferences(payload: PreferencesUpdateRequest, user: dict[str, Any] = Depends(require_user)):
+    updated = db.set_user_priority(user["id"], payload.use_priority)
+    return {"user": _public_user(updated)}
+
+
 # --- AI Analysis endpoints ---
 
 
@@ -329,11 +340,12 @@ async def analyze_meal(
             image_bytes=image_bytes,
             image_mime_type=mime_type,
             mode=selected_mode,
+            use_priority=bool(user.get("use_priority", False)),
         )
     except Exception as exc:
         logger.exception("Gemini analyze failed after %.1fs", time.monotonic() - t0)
         raise HTTPException(status_code=502, detail=f"Chyba Gemini API: {exc}") from exc
-    logger.info("Meal analyzed in %.1fs (%s)", time.monotonic() - t0, result.model)
+    logger.info("Meal analyzed in %.1fs (%s, tier=%s)", time.monotonic() - t0, result.model, result.service_tier)
 
     return {
         "analysis": result.analysis.model_dump(),
@@ -349,6 +361,8 @@ async def analyze_meal(
         },
         "interaction_id": result.interaction_id,
         "model": result.model,
+        "service_tier": result.service_tier,
+        "priority_fallback": result.priority_fallback,
     }
 
 
@@ -363,11 +377,12 @@ async def refine_meal(payload: RefineRequest, user: dict[str, Any] = Depends(req
             payload.interaction_id,
             payload.correction_text,
             mode=selected_mode,
+            use_priority=bool(user.get("use_priority", False)),
         )
     except Exception as exc:
         logger.exception("Gemini refine failed after %.1fs", time.monotonic() - t0)
         raise HTTPException(status_code=502, detail=f"Chyba při úpravě přes Gemini API: {exc}") from exc
-    logger.info("Meal refined in %.1fs (%s)", time.monotonic() - t0, result.model)
+    logger.info("Meal refined in %.1fs (%s, tier=%s)", time.monotonic() - t0, result.model, result.service_tier)
 
     return {
         "analysis": result.analysis.model_dump(),
@@ -383,6 +398,8 @@ async def refine_meal(payload: RefineRequest, user: dict[str, Any] = Depends(req
         },
         "interaction_id": result.interaction_id,
         "model": result.model,
+        "service_tier": result.service_tier,
+        "priority_fallback": result.priority_fallback,
     }
 
 

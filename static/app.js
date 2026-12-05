@@ -131,6 +131,9 @@
       }
     }
     el("missingKeyBanner")?.classList.toggle("hidden", Boolean(currentUser.has_api_key));
+    if (el("priorityToggle")) {
+      el("priorityToggle").checked = Boolean(currentUser.use_priority);
+    }
   }
 
   async function handleAuthSubmit(e) {
@@ -191,6 +194,23 @@
       showToast(err.message);
     } finally {
       btn.disabled = false;
+    }
+  }
+
+  async function handlePriorityToggle(e) {
+    const enabled = e.target.checked;
+    try {
+      const res = await api("/api/account/preferences", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ use_priority: enabled }),
+      });
+      currentUser = res.user;
+      updateAccountUI();
+      showToast(enabled ? "Priority Inference zapnuto ⚡" : "Priority Inference vypnuto");
+    } catch (err) {
+      e.target.checked = !enabled;
+      showToast(err.message);
     }
   }
 
@@ -462,6 +482,9 @@
       }
 
       const res = await api("/api/analyze", { method: "POST", body: formData });
+      if (res.priority_fallback) {
+        showToast("Priority není pro tvůj klíč dostupné (Free Tier) — použita standardní fronta.");
+      }
       openReviewPanel({
         meal_name: res.analysis.meal_name,
         meal_type: res.analysis.meal_type_suggestion,
@@ -654,6 +677,9 @@
           mode: selectedMode,
         }),
       });
+      if (res.priority_fallback) {
+        showToast("Priority není pro tvůj klíč dostupné (Free Tier) — použita standardní fronta.");
+      }
       el("refineInput").value = "";
       openReviewPanel({
         meal_name: res.analysis.meal_name,
@@ -1445,6 +1471,7 @@
   el("calcTdeeBtn").addEventListener("click", calculateTdee);
   el("authForm")?.addEventListener("submit", handleAuthSubmit);
   el("apiKeyForm")?.addEventListener("submit", handleSaveApiKey);
+  el("priorityToggle")?.addEventListener("change", handlePriorityToggle);
   el("logoutBtn")?.addEventListener("click", handleLogout);
   el("installAppBtn")?.addEventListener("click", handleInstallClick);
   updateInstallUI();

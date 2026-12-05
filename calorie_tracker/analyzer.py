@@ -38,6 +38,8 @@ class AnalysisResult:
     analysis: MealAnalysis
     interaction_id: str
     model: str
+    service_tier: str = "standard"
+    priority_fallback: bool = False
 
 
 def _load_image_as_content(image_path: str | Path) -> dict[str, Any]:
@@ -129,6 +131,38 @@ class MealAnalyzer:
         assert last_exc is not None
         raise last_exc
 
+    def _create_with_priority_fallback(
+        self,
+        *,
+        use_priority: bool,
+        **kwargs: Any,
+    ) -> tuple[Any, str, bool]:
+        """Try Priority inference when requested, falling back to standard on Free Tier errors."""
+        if not use_priority:
+            return self._create_with_retry(**kwargs), "standard", False
+
+        try:
+            interaction = self._create_with_retry(service_tier="priority", **kwargs)
+            return interaction, "priority", False
+        except Exception as exc:
+            status_code = getattr(exc, "status_code", None)
+            msg = str(exc).lower()
+            is_tier_error = (
+                status_code in (400, 403, 429)
+                or "priority" in msg
+                or "service_tier" in msg
+                or "billing" in msg
+                or "paid" in msg
+            )
+            if not is_tier_error:
+                raise
+            logger.warning(
+                "Priority tier unavailable (%s) — falling back to standard tier",
+                type(exc).__name__,
+            )
+            interaction = self._create_with_retry(**kwargs)
+            return interaction, "standard", True
+
     def analyze(
         self,
         *,
@@ -137,6 +171,7 @@ class MealAnalyzer:
         image_bytes: Optional[bytes] = None,
         image_mime_type: str = "image/jpeg",
         mode: Optional[AnalysisMode] = None,
+        use_priority: bool = False,
     ) -> AnalysisResult:
         """Analyze a meal from text, an image (path or bytes), or both combined."""
         if not text and not image_path and not image_bytes:
@@ -160,7 +195,8 @@ class MealAnalyzer:
         elif image_bytes is not None:
             content_parts.append(_image_bytes_as_content(image_bytes, image_mime_type))
 
-        interaction = self._create_with_retry(
+        interaction, actual_tier, fell_back = self._create_with_priority_fallback(
+            use_priority=use_priority,
             model=model_name,
             system_instruction=SYSTEM_INSTRUCTION,
             input=content_parts,
@@ -176,6 +212,8 @@ class MealAnalyzer:
             analysis=analysis,
             interaction_id=interaction.id,
             model=model_name,
+            service_tier=actual_tier,
+            priority_fallback=fell_back,
         )
 
     def refine(
@@ -184,6 +222,7 @@ class MealAnalyzer:
         correction_text: str,
         *,
         mode: Optional[AnalysisMode] = None,
+        use_priority: bool = False,
     ) -> AnalysisResult:
         """Refine a previous meal analysis in a stateful follow-up turn."""
         if not correction_text.strip():
@@ -191,7 +230,8 @@ class MealAnalyzer:
 
         model_name, thinking_level = self.resolve_model_config(mode)
 
-        interaction = self._create_with_retry(
+        interaction, actual_tier, fell_back = self._create_with_priority_fallback(
+            use_priority=use_priority,
             model=model_name,
             system_instruction=SYSTEM_INSTRUCTION,
             input=correction_text.strip(),
@@ -208,4 +248,6 @@ class MealAnalyzer:
             analysis=analysis,
             interaction_id=interaction.id,
             model=model_name,
+            service_tier=actual_tier,
+            priority_fallback=fell_back,
         )

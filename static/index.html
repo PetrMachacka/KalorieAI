@@ -11,7 +11,7 @@
   <link rel="manifest" href="/static/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=9" />
+  <link rel="stylesheet" href="/static/styles.css?v=10" />
 </head>
 <body>
   <div class="app-shell">
@@ -298,6 +298,19 @@
             <input type="password" id="accountApiKeyInput" placeholder="Vlož nový Gemini API klíč (AIza...)" autocomplete="off" />
             <button type="submit" class="btn btn-primary" id="saveApiKeyBtn">Uložit klíč</button>
           </form>
+
+          <div class="priority-setting-row">
+            <div class="priority-setting-text">
+              <div class="priority-setting-title">⚡ Priority Inference (rychlejší odezva)</div>
+              <p class="muted small">
+                Přednostní fronta Gemini API (~2× cena za token). <strong>Nefunguje na Free Tieru</strong> — pokud tvůj klíč není placený, automaticky se použije standardní fronta.
+              </p>
+            </div>
+            <label class="switch" aria-label="Zapnout Priority Inference">
+              <input type="checkbox" id="priorityToggle" />
+              <span class="switch-slider"></span>
+            </label>
+          </div>
         </div>
 
         <div class="card" id="installCard">
@@ -479,6 +492,6 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js?v=9"></script>
+  <script src="/static/app.js?v=10"></script>
 </body>
 </html>

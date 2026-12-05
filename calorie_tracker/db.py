@@ -46,6 +46,7 @@ class CalorieDB:
                     username TEXT NOT NULL UNIQUE COLLATE NOCASE,
                     password_hash TEXT NOT NULL,
                     gemini_api_key_enc TEXT,
+                    use_priority INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL
                 );
 
@@ -79,7 +80,14 @@ class CalorieDB:
                 """
             )
 
-            # Safe additive migrations for meal_logs
+            # Safe additive migrations for users & meal_logs
+            self._ensure_columns(
+                conn,
+                "users",
+                {
+                    "use_priority": "INTEGER NOT NULL DEFAULT 0",
+                },
+            )
             self._ensure_columns(
                 conn,
                 "meal_logs",
@@ -195,6 +203,7 @@ class CalorieDB:
             "username": row["username"],
             "password_hash": row["password_hash"],
             "gemini_api_key_enc": row["gemini_api_key_enc"],
+            "use_priority": bool(row["use_priority"]),
             "created_at": row["created_at"],
         }
 
@@ -247,6 +256,15 @@ class CalorieDB:
             conn.execute(
                 "UPDATE users SET gemini_api_key_enc = ? WHERE id = ?",
                 (gemini_api_key_enc, user_id),
+            )
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+            return self._row_to_user_dict(row) if row else None
+
+    def set_user_priority(self, user_id: int, use_priority: bool) -> Optional[dict[str, Any]]:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE users SET use_priority = ? WHERE id = ?",
+                (1 if use_priority else 0, user_id),
             )
             row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
             return self._row_to_user_dict(row) if row else None
