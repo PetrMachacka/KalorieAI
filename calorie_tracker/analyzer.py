@@ -19,18 +19,24 @@ from .schemas import MealAnalysis
 
 logger = logging.getLogger("uvicorn.error")
 
-DEFAULT_MODEL = "gemini-4-hydrogen"
+DEFAULT_MODEL = "gemini-3.8-flash"
 DEFAULT_THINKING_LEVEL = "low"
 FALLBACK_MODEL = "gemini-3.5-flash-lite"
 FALLBACK_THINKING_LEVEL = "low"
 
-# Fail-fast per-attempt timeout: normal calls finish in 4-12s, so >18s usually means a stalled node/socket.
-DEFAULT_ATTEMPT_TIMEOUT_SECONDS = 18.0
+# Per-attempt timeout: 25s gives slower models enough room while 2 attempts + 15s fallback stays under 75s.
+DEFAULT_ATTEMPT_TIMEOUT_SECONDS = 25.0
 
 AnalysisMode = Literal["accurate", "fast"]
 
+ALLOWED_ACCURATE_MODELS = (
+    "gemini-3.8-flash",
+    "gemini-4-argon",
+    "gemini-4-hydrogen",
+)
+
 MODE_PRESETS: dict[AnalysisMode, tuple[str, str]] = {
-    "accurate": ("gemini-4-hydrogen", "low"),
+    "accurate": ("gemini-3.8-flash", "low"),
     "fast": ("gemini-3.5-flash-lite", "minimal"),
 }
 
@@ -131,10 +137,18 @@ class MealAnalyzer:
     def _build_timeout(self, read_seconds: float) -> Any:
         return httpx.Timeout(connect=5.0, read=read_seconds, write=10.0, pool=5.0)
 
-    def resolve_model_config(self, mode: Optional[AnalysisMode] = None) -> tuple[str, str]:
+    def resolve_model_config(
+        self,
+        mode: Optional[AnalysisMode] = None,
+        accurate_model_override: Optional[str] = None,
+    ) -> tuple[str, str]:
         """Return (model_name, thinking_level) for the requested mode or default config."""
-        if mode in MODE_PRESETS:
-            return MODE_PRESETS[mode]
+        if mode == "fast":
+            return MODE_PRESETS["fast"]
+        if mode == "accurate":
+            if accurate_model_override in ALLOWED_ACCURATE_MODELS:
+                return accurate_model_override, "low"
+            return MODE_PRESETS["accurate"]
         return self.model, self.thinking_level
 
     def _call_resilient(
@@ -214,13 +228,14 @@ class MealAnalyzer:
         image_bytes: Optional[bytes] = None,
         image_mime_type: str = "image/jpeg",
         mode: Optional[AnalysisMode] = None,
+        accurate_model_override: Optional[str] = None,
         use_priority: bool = False,
     ) -> AnalysisResult:
         """Analyze a meal from text, an image (path or bytes), or both combined."""
         if not text and not image_path and not image_bytes:
             raise ValueError("Provide at least one of text, image_path, or image_bytes.")
 
-        model_name, thinking_level = self.resolve_model_config(mode)
+        model_name, thinking_level = self.resolve_model_config(mode, accurate_model_override)
         content_parts: list[dict[str, Any]] = []
 
         if text and text.strip():
@@ -267,13 +282,14 @@ class MealAnalyzer:
         correction_text: str,
         *,
         mode: Optional[AnalysisMode] = None,
+        accurate_model_override: Optional[str] = None,
         use_priority: bool = False,
     ) -> AnalysisResult:
         """Refine a previous meal analysis in a stateful follow-up turn."""
         if not correction_text.strip():
             raise ValueError("correction_text must not be empty.")
 
-        model_name, thinking_level = self.resolve_model_config(mode)
+        model_name, thinking_level = self.resolve_model_config(mode, accurate_model_override)
 
         interaction, actual_model, actual_tier, prio_fb, model_fb = self._call_resilient(
             model_name=model_name,

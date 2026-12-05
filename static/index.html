@@ -11,7 +11,7 @@
   <link rel="manifest" href="/static/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=12" />
+  <link rel="stylesheet" href="/static/styles.css?v=13" />
 </head>
 <body>
   <div class="app-shell">
@@ -147,7 +147,7 @@
           <div class="card-title-row">
             <h2>Přidat jídlo</h2>
             <div class="mode-toggle" id="modeToggle" role="group" aria-label="Režim AI">
-              <button type="button" class="mode-btn active" data-mode="accurate" title="Gemini 4 Hydrogen — vyšší přesnost">
+              <button type="button" class="mode-btn active" data-mode="accurate" title="Přesný model (nastavitelný v Profilu)">
                 <span>🎯</span><span>Přesný</span>
               </button>
               <button type="button" class="mode-btn" data-mode="fast" title="Gemini 3.5 Flash-Lite — nejrychlejší odezva">
@@ -327,15 +327,16 @@
 
           <div class="priority-setting-row">
             <div class="priority-setting-text">
-              <div class="priority-setting-title">⚡ Priority Inference (rychlejší odezva)</div>
+              <div class="priority-setting-title">🎯 Model pro režim „Přesný“</div>
               <p class="muted small">
-                Přednostní fronta Gemini API (~2× cena za token). <strong>Nefunguje na Free Tieru</strong> — pokud tvůj klíč není placený, automaticky se použije standardní fronta.
+                <strong>Gemini 3.8 Flash</strong> má nejlepší poměr přesnosti a spolehlivé rychlosti. Můžeš zkusit i Argon nebo Hydrogen.
               </p>
             </div>
-            <label class="switch" aria-label="Zapnout Priority Inference">
-              <input type="checkbox" id="priorityToggle" />
-              <span class="switch-slider"></span>
-            </label>
+            <select id="accurateModelSelect" style="width: auto; min-width: 170px;">
+              <option value="gemini-3.8-flash">Gemini 3.8 Flash (doporučeno)</option>
+              <option value="gemini-4-argon">Gemini 4 Argon</option>
+              <option value="gemini-4-hydrogen">Gemini 4 Hydrogen</option>
+            </select>
           </div>
         </div>
 
@@ -518,6 +519,6 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js?v=12"></script>
+  <script src="/static/app.js?v=13"></script>
 </body>
 </html>

@@ -21,6 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from calorie_tracker import CalorieDB, FoodItem, MealAnalyzer, MealLog, UserGoals
+from calorie_tracker.analyzer import ALLOWED_ACCURATE_MODELS
 from calorie_tracker.barcode import fetch_off_product, normalize_barcode
 from calorie_tracker.schemas import MealType
 from calorie_tracker.security import (
@@ -91,7 +92,7 @@ def _public_user(user: dict[str, Any]) -> dict[str, Any]:
         "has_api_key": bool(api_key),
         "api_key_source": source,
         "api_key_hint": mask_api_key(api_key) if source == "user" else ("server .env" if source == "server_fallback" else None),
-        "use_priority": bool(user.get("use_priority", False)),
+        "accurate_model": user.get("accurate_model") or "gemini-3.8-flash",
     }
 
 
@@ -169,7 +170,7 @@ class ApiKeyUpdateRequest(BaseModel):
 
 
 class PreferencesUpdateRequest(BaseModel):
-    use_priority: bool = False
+    accurate_model: str = Field(default="gemini-3.8-flash")
 
 
 class RefineRequest(BaseModel):
@@ -289,7 +290,9 @@ def update_api_key(payload: ApiKeyUpdateRequest, user: dict[str, Any] = Depends(
 
 @app.put("/api/account/preferences")
 def update_preferences(payload: PreferencesUpdateRequest, user: dict[str, Any] = Depends(require_user)):
-    updated = db.set_user_priority(user["id"], payload.use_priority)
+    if payload.accurate_model not in ALLOWED_ACCURATE_MODELS:
+        raise HTTPException(status_code=400, detail="Nepodporovaný model.")
+    updated = db.set_user_accurate_model(user["id"], payload.accurate_model)
     return {"user": _public_user(updated)}
 
 
@@ -322,7 +325,8 @@ async def analyze_meal(
         )
 
     analyzer = _get_analyzer_for_user(user)
-    model_name, thinking_level = analyzer.resolve_model_config(selected_mode)
+    user_accurate_model = user.get("accurate_model") or "gemini-3.8-flash"
+    model_name, thinking_level = analyzer.resolve_model_config(selected_mode, user_accurate_model)
     t0 = time.monotonic()
     logger.info(
         "Analyzing meal (user=%s, mode=%s, text=%s, image_bytes=%s, model=%s, thinking=%s)",
@@ -340,7 +344,8 @@ async def analyze_meal(
             image_bytes=image_bytes,
             image_mime_type=mime_type,
             mode=selected_mode,
-            use_priority=bool(user.get("use_priority", False)),
+            accurate_model_override=user_accurate_model,
+            use_priority=False,
         )
     except Exception as exc:
         logger.exception("Gemini analyze failed after %.1fs", time.monotonic() - t0)
@@ -378,7 +383,8 @@ async def refine_meal(payload: RefineRequest, user: dict[str, Any] = Depends(req
             payload.interaction_id,
             payload.correction_text,
             mode=selected_mode,
-            use_priority=bool(user.get("use_priority", False)),
+            accurate_model_override=user.get("accurate_model") or "gemini-3.8-flash",
+            use_priority=False,
         )
     except Exception as exc:
         logger.exception("Gemini refine failed after %.1fs", time.monotonic() - t0)

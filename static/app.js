@@ -131,8 +131,8 @@
       }
     }
     el("missingKeyBanner")?.classList.toggle("hidden", Boolean(currentUser.has_api_key));
-    if (el("priorityToggle")) {
-      el("priorityToggle").checked = Boolean(currentUser.use_priority);
+    if (el("accurateModelSelect")) {
+      el("accurateModelSelect").value = currentUser.accurate_model || "gemini-3.8-flash";
     }
   }
 
@@ -197,19 +197,19 @@
     }
   }
 
-  async function handlePriorityToggle(e) {
-    const enabled = e.target.checked;
+  async function handleAccurateModelChange(e) {
+    const chosen = e.target.value;
     try {
       const res = await api("/api/account/preferences", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ use_priority: enabled }),
+        body: JSON.stringify({ accurate_model: chosen }),
       });
       currentUser = res.user;
       updateAccountUI();
-      showToast(enabled ? "Priority Inference zapnuto ⚡" : "Priority Inference vypnuto");
+      showToast(`Model změněn na ${chosen} ✓`);
     } catch (err) {
-      e.target.checked = !enabled;
+      updateAccountUI();
       showToast(err.message);
     }
   }
@@ -483,8 +483,13 @@
           "Sestavuji přehlednou tabulku…",
         ];
 
-    const modelText =
-      selectedMode === "fast" ? "Gemini 3.5 Flash-Lite ⚡" : "Gemini 4 Hydrogen 🎯";
+    const MODEL_LABELS = {
+      "gemini-3.8-flash": "Gemini 3.8 Flash 🎯",
+      "gemini-4-argon": "Gemini 4 Argon 🎯",
+      "gemini-4-hydrogen": "Gemini 4 Hydrogen 🎯",
+    };
+    const accurateLabel = MODEL_LABELS[currentUser?.accurate_model] || "Gemini 3.8 Flash 🎯";
+    const modelText = selectedMode === "fast" ? "Gemini 3.5 Flash-Lite ⚡" : accurateLabel;
     if (modelEl) modelEl.textContent = modelText;
 
     let stepIdx = 0;
@@ -548,9 +553,7 @@
 
       const res = await api("/api/analyze", { method: "POST", body: formData });
       if (res.model_fallback) {
-        showToast("Hydrogen byl přetížený — použito rychlé záložní vyhodnocení ⚡");
-      } else if (res.priority_fallback) {
-        showToast("Priority není pro tvůj klíč dostupné (Free Tier) — použita standardní fronta.");
+        showToast("Hlavní model byl přetížený — použito rychlé záložní vyhodnocení ⚡");
       }
       openReviewPanel({
         meal_name: res.analysis.meal_name,
@@ -1539,7 +1542,7 @@
   el("calcTdeeBtn").addEventListener("click", calculateTdee);
   el("authForm")?.addEventListener("submit", handleAuthSubmit);
   el("apiKeyForm")?.addEventListener("submit", handleSaveApiKey);
-  el("priorityToggle")?.addEventListener("change", handlePriorityToggle);
+  el("accurateModelSelect")?.addEventListener("change", handleAccurateModelChange);
   el("logoutBtn")?.addEventListener("click", handleLogout);
   el("installAppBtn")?.addEventListener("click", handleInstallClick);
   updateInstallUI();
