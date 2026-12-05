@@ -48,6 +48,9 @@
   let activeGoalPreset = "rest";
   let goalPresetsCache = null;
   let lastMissingBarcode = null;
+  let activeTab = "diary";
+  let savedFavoritesCache = [];
+  let savedRecentCache = [];
 
   // --- DOM refs ---
   const el = (id) => document.getElementById(id);
@@ -325,12 +328,27 @@
   }
 
   function switchTab(tabName) {
+    activeTab = tabName;
     document.querySelectorAll(".tab-panel").forEach((p) => {
       p.classList.toggle("active", p.id === `tab-${tabName}`);
     });
     document.querySelectorAll(".nav-item").forEach((b) => {
       b.classList.toggle("active", b.dataset.tab === tabName);
     });
+
+    // Context-aware topbar: Date navigator on Diary/Stats, Search bar on Favorites/Profile
+    const showSearch = tabName === "favorites" || tabName === "goals";
+    el("dateNav")?.classList.toggle("hidden", showSearch);
+    el("topbarSearchWrap")?.classList.toggle("hidden", !showSearch);
+    const searchInput = el("topbarSearchInput");
+    if (searchInput) {
+      searchInput.value = "";
+      el("topbarSearchClear")?.classList.add("hidden");
+      searchInput.placeholder =
+        tabName === "favorites" ? "Hledat v jídlech..." : "Hledat v nastavení...";
+    }
+    if (tabName === "goals") filterSettings("");
+
     if (tabName === "favorites") loadFavoritesAndRecent();
     if (tabName === "stats") {
       loadWeeklyStats();
@@ -1409,12 +1427,37 @@
 
   async function loadFavoritesAndRecent() {
     try {
-      const [favs, recent] = await Promise.all([api("/api/favorites"), api("/api/recent?limit=15")]);
-      renderSavedList("favoritesList", favs.items, "Zatím nemáš žádná oblíbená jídla. Klikni na ★ u libovolného jídla v deníku.");
-      renderSavedList("recentList", recent.items, "Zatím žádná nedávná jídla.");
+      const [favs, recent] = await Promise.all([api("/api/favorites"), api("/api/recent?limit=30")]);
+      savedFavoritesCache = favs.items || [];
+      savedRecentCache = recent.items || [];
+      filterFavoritesAndRecent(el("topbarSearchInput")?.value || "");
     } catch (err) {
       showToast(err.message);
     }
+  }
+
+  function filterFavoritesAndRecent(rawQuery) {
+    const q = normalizeSearchText(rawQuery);
+    const matches = (m) => {
+      if (!q) return true;
+      const itemsText = (m.items || []).map((it) => it.name).join(" ");
+      return normalizeSearchText(`${m.meal_name} ${itemsText}`).includes(q);
+    };
+    const filteredFavs = savedFavoritesCache.filter(matches);
+    const filteredRecent = savedRecentCache.filter(matches);
+
+    renderSavedList(
+      "favoritesList",
+      filteredFavs,
+      q
+        ? "Žádné oblíbené jídlo neodpovídá hledání."
+        : "Zatím nemáš žádná oblíbená jídla. Klikni na ★ u libovolného jídla v deníku."
+    );
+    renderSavedList(
+      "recentList",
+      filteredRecent,
+      q ? "Žádné nedávné jídlo neodpovídá hledání." : "Zatím žádná nedávná jídla."
+    );
   }
 
   function renderSavedList(targetId, items, emptyText) {
@@ -1858,7 +1901,6 @@
 
   function filterSettings(rawQuery) {
     const q = normalizeSearchText(rawQuery);
-    el("settingsSearchClear")?.classList.toggle("hidden", !q);
     const groups = document.querySelectorAll(".settings-group");
     let anyVisible = false;
 
@@ -2064,11 +2106,20 @@
     if (aiGroup) aiGroup.open = true;
     el("accountApiKeyInput")?.focus();
   });
-  el("settingsSearchInput")?.addEventListener("input", (e) => filterSettings(e.target.value));
-  el("settingsSearchClear")?.addEventListener("click", () => {
-    el("settingsSearchInput").value = "";
-    filterSettings("");
-    el("settingsSearchInput").focus();
+  el("topbarSearchInput")?.addEventListener("input", (e) => {
+    const val = e.target.value;
+    el("topbarSearchClear")?.classList.toggle("hidden", !val.trim());
+    if (activeTab === "goals") filterSettings(val);
+    else if (activeTab === "favorites") filterFavoritesAndRecent(val);
+  });
+  el("topbarSearchClear")?.addEventListener("click", () => {
+    const inp = el("topbarSearchInput");
+    if (!inp) return;
+    inp.value = "";
+    el("topbarSearchClear")?.classList.add("hidden");
+    if (activeTab === "goals") filterSettings("");
+    else if (activeTab === "favorites") filterFavoritesAndRecent("");
+    inp.focus();
   });
   document.querySelectorAll(".auth-tab").forEach((tab) => {
     tab.addEventListener("click", () => setAuthMode(tab.dataset.authMode));

@@ -14,7 +14,7 @@
   <link rel="manifest" href="/static/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=25" />
+  <link rel="stylesheet" href="/static/styles.css?v=26" />
 </head>
 <body>
   <div class="app-shell">
@@ -35,6 +35,16 @@
           <input type="date" id="datePicker" aria-label="Vybrat datum" />
         </label>
         <button class="icon-btn" id="nextDayBtn" aria-label="Další den">›</button>
+      </div>
+      <div class="topbar-search hidden" id="topbarSearchWrap">
+        <svg class="ico ico-sm search-ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input
+          type="text"
+          id="topbarSearchInput"
+          placeholder="Hledat..."
+          autocomplete="off"
+        />
+        <button type="button" class="icon-btn search-clear-btn hidden" id="topbarSearchClear" title="Vymazat">✕</button>
       </div>
     </header>
 
@@ -393,7 +403,7 @@
 
       <!-- TAB 4: PROFILE & STRUCTURED SETTINGS -->
       <section id="tab-goals" class="tab-panel">
-        <!-- Compact Profile Header + Search -->
+        <!-- Compact Profile Header -->
         <div class="card profile-hero-card">
           <div class="profile-hero-top">
             <div>
@@ -404,16 +414,6 @@
               </div>
             </div>
             <button type="button" class="btn btn-secondary btn-sm" id="logoutBtn">Odhlásit se</button>
-          </div>
-          <div class="settings-search-wrap">
-            <svg class="ico ico-sm search-ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-            <input
-              type="text"
-              id="settingsSearchInput"
-              placeholder="Hledat v nastavení (cíle, TDEE, voda, API klíč, motiv, export)..."
-              autocomplete="off"
-            />
-            <button type="button" class="icon-btn search-clear-btn hidden" id="settingsSearchClear" title="Vymazat">✕</button>
           </div>
         </div>
 
@@ -773,6 +773,6 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js?v=25"></script>
+  <script src="/static/app.js?v=26"></script>
 </body>
 </html>
