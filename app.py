@@ -746,6 +746,35 @@ def export_data(
     )
 
 
+@app.post("/api/import")
+async def import_data(
+    file: UploadFile = File(...),
+    replace: bool = Form(default=False),
+    user: dict[str, Any] = Depends(require_user),
+):
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Nahraný soubor je prázdný.")
+    if len(raw_bytes) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Soubor zálohy je příliš velký (max 10 MB).")
+
+    try:
+        payload = json.loads(raw_bytes.decode("utf-8-sig"))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Soubor není platný JSON.") from exc
+
+    if not isinstance(payload, dict) or not any(
+        k in payload for k in ("meals", "goal_presets", "daily_habits", "weight_logs")
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Neplatný formát zálohy Kalorie AI (chybí meals/goal_presets/daily_habits/weight_logs).",
+        )
+
+    stats = db.import_user_data(user["id"], payload, replace_existing=replace)
+    return {"imported": True, "replace": replace, **stats}
+
+
 @app.get("/api/stats/week")
 def get_week_stats(end_date: Optional[date] = None, user: dict[str, Any] = Depends(require_user)):
     target = end_date or date.today()

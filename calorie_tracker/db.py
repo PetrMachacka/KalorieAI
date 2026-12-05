@@ -882,6 +882,208 @@ class CalorieDB:
             "weight_logs": weights,
         }
 
+    def import_user_data(
+        self,
+        user_id: int,
+        payload: dict[str, Any],
+        *,
+        replace_existing: bool = False,
+    ) -> dict[str, int]:
+        """Import a JSON backup into a user's account (merge with deduplication or full replace)."""
+        meals_imported = 0
+        meals_skipped = 0
+        habits_imported = 0
+        weights_imported = 0
+        goals_updated = 0
+
+        with self._connect() as conn:
+            if replace_existing:
+                conn.execute("DELETE FROM meal_logs WHERE user_id = ?", (user_id,))
+                conn.execute("DELETE FROM daily_habits WHERE user_id = ?", (user_id,))
+                conn.execute("DELETE FROM weight_logs WHERE user_id = ?", (user_id,))
+
+            # 1. Goal presets
+            presets = payload.get("goal_presets")
+            if isinstance(presets, dict):
+                self._ensure_goal_presets(conn, user_id)
+                for key in ("rest", "training"):
+                    raw_g = presets.get(key)
+                    if isinstance(raw_g, dict):
+                        g = UserGoals.model_validate(raw_g)
+                        conn.execute(
+                            """
+                            UPDATE user_goal_presets
+                            SET daily_kcal = ?, protein_g = ?, carbs_g = ?, sugar_g = ?,
+                                fat_g = ?, saturated_fat_g = ?, fiber_g = ?, salt_g = ?
+                            WHERE user_id = ? AND preset_key = ?
+                            """,
+                            (
+                                g.daily_kcal,
+                                g.protein_g,
+                                g.carbs_g,
+                                g.sugar_g,
+                                g.fat_g,
+                                g.saturated_fat_g,
+                                g.fiber_g,
+                                g.salt_g,
+                                user_id,
+                                key,
+                            ),
+                        )
+                        if key == "rest":
+                            conn.execute(
+                                """
+                                UPDATE user_goals
+                                SET daily_kcal = ?, protein_g = ?, carbs_g = ?, sugar_g = ?,
+                                    fat_g = ?, saturated_fat_g = ?, fiber_g = ?, salt_g = ?
+                                WHERE user_id = ?
+                                """,
+                                (
+                                    g.daily_kcal,
+                                    g.protein_g,
+                                    g.carbs_g,
+                                    g.sugar_g,
+                                    g.fat_g,
+                                    g.saturated_fat_g,
+                                    g.fiber_g,
+                                    g.salt_g,
+                                    user_id,
+                                ),
+                            )
+                        goals_updated += 1
+
+            # 2. Meals (deduplicate by date + timestamp + meal_name + kcal when merging)
+            existing_keys: set[tuple[str, str, str, float]] = set()
+            if not replace_existing:
+                for r in conn.execute(
+                    "SELECT logged_date, logged_at, meal_name, total_kcal FROM meal_logs WHERE user_id = ?",
+                    (user_id,),
+                ).fetchall():
+                    existing_keys.add(
+                        (r["logged_date"], r["logged_at"], r["meal_name"], round(float(r["total_kcal"]), 1))
+                    )
+
+            for raw_meal in payload.get("meals") or []:
+                if not isinstance(raw_meal, dict):
+                    continue
+                try:
+                    logged_date_str = date.fromisoformat(str(raw_meal["logged_date"])).isoformat()
+                    logged_at_str = str(raw_meal.get("logged_at") or f"{logged_date_str}T12:00:00")
+                    meal_type = str(raw_meal.get("meal_type") or "lunch")
+                    meal_name = str(raw_meal.get("meal_name") or "Jídlo").strip() or "Jídlo"
+                    items_raw = raw_meal.get("items") or []
+                    items = [FoodItem.model_validate(i) for i in items_raw]
+                    if items:
+                        totals = self._compute_totals(items)
+                        items_json = json.dumps([i.model_dump() for i in items], ensure_ascii=False)
+                    else:
+                        totals = {
+                            "total_kcal": round(float(raw_meal.get("total_kcal") or 0), 1),
+                            "total_protein_g": round(float(raw_meal.get("total_protein_g") or 0), 1),
+                            "total_carbs_g": round(float(raw_meal.get("total_carbs_g") or 0), 1),
+                            "total_sugar_g": round(float(raw_meal.get("total_sugar_g") or 0), 1),
+                            "total_fat_g": round(float(raw_meal.get("total_fat_g") or 0), 1),
+                            "total_saturated_fat_g": round(float(raw_meal.get("total_saturated_fat_g") or 0), 1),
+                            "total_fiber_g": round(float(raw_meal.get("total_fiber_g") or 0), 1),
+                            "total_salt_g": round(float(raw_meal.get("total_salt_g") or 0), 2),
+                        }
+                        items_json = "[]"
+
+                    dedup_key = (logged_date_str, logged_at_str, meal_name, totals["total_kcal"])
+                    if dedup_key in existing_keys:
+                        meals_skipped += 1
+                        continue
+                    existing_keys.add(dedup_key)
+
+                    assumptions = raw_meal.get("assumptions") or []
+                    conn.execute(
+                        """
+                        INSERT INTO meal_logs (
+                            user_id, logged_date, logged_at, meal_type, meal_name,
+                            items_json, assumptions_json, notes, is_favorite, interaction_id,
+                            total_kcal, total_protein_g, total_carbs_g, total_sugar_g,
+                            total_fat_g, total_saturated_fat_g, total_fiber_g, total_salt_g
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            user_id,
+                            logged_date_str,
+                            logged_at_str,
+                            meal_type,
+                            meal_name,
+                            items_json,
+                            json.dumps(assumptions, ensure_ascii=False),
+                            raw_meal.get("notes"),
+                            1 if raw_meal.get("is_favorite") else 0,
+                            raw_meal.get("interaction_id"),
+                            totals["total_kcal"],
+                            totals["total_protein_g"],
+                            totals["total_carbs_g"],
+                            totals["total_sugar_g"],
+                            totals["total_fat_g"],
+                            totals["total_saturated_fat_g"],
+                            totals["total_fiber_g"],
+                            totals["total_salt_g"],
+                        ),
+                    )
+                    meals_imported += 1
+                except Exception:
+                    meals_skipped += 1
+
+            # 3. Daily habits
+            for raw_h in payload.get("daily_habits") or []:
+                if not isinstance(raw_h, dict) or not raw_h.get("logged_date"):
+                    continue
+                try:
+                    d_str = date.fromisoformat(str(raw_h["logged_date"])).isoformat()
+                    water_ml = max(0, min(15000, int(raw_h.get("water_ml") or 0)))
+                    checked = [str(s).strip() for s in (raw_h.get("checked") or []) if str(s).strip()]
+                    day_mode = "training" if raw_h.get("day_mode") == "training" else "rest"
+                    conn.execute(
+                        """
+                        INSERT INTO daily_habits (user_id, logged_date, water_ml, checked_json, day_mode)
+                        VALUES (?, ?, ?, ?, ?)
+                        ON CONFLICT(user_id, logged_date) DO UPDATE SET
+                            water_ml = excluded.water_ml,
+                            checked_json = excluded.checked_json,
+                            day_mode = excluded.day_mode
+                        """,
+                        (user_id, d_str, water_ml, json.dumps(checked, ensure_ascii=False), day_mode),
+                    )
+                    habits_imported += 1
+                except Exception:
+                    continue
+
+            # 4. Weight logs
+            for raw_w in payload.get("weight_logs") or []:
+                if not isinstance(raw_w, dict) or not raw_w.get("logged_date"):
+                    continue
+                try:
+                    d_str = date.fromisoformat(str(raw_w["logged_date"])).isoformat()
+                    w_val = round(float(raw_w["weight_kg"]), 1)
+                    if 20 < w_val < 350:
+                        conn.execute(
+                            """
+                            INSERT INTO weight_logs (user_id, logged_date, weight_kg)
+                            VALUES (?, ?, ?)
+                            ON CONFLICT(user_id, logged_date) DO UPDATE SET
+                                weight_kg = excluded.weight_kg
+                            """,
+                            (user_id, d_str, w_val),
+                        )
+                        weights_imported += 1
+                except Exception:
+                    continue
+
+        return {
+            "meals_imported": meals_imported,
+            "meals_skipped": meals_skipped,
+            "habits_imported": habits_imported,
+            "weights_imported": weights_imported,
+            "goals_updated": goals_updated,
+        }
+
     def get_favorites(self, user_id: int = 1) -> list[dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(

@@ -227,6 +227,12 @@ body {
   min-width: 160px;
 }
 
+.import-box {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
 .barcode-label-fallback {
   margin-top: 12px;
   padding: 12px;

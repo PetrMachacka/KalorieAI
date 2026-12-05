@@ -11,7 +11,7 @@
   <link rel="manifest" href="/static/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=17" />
+  <link rel="stylesheet" href="/static/styles.css?v=18" />
 </head>
 <body>
   <div class="app-shell">
@@ -530,13 +530,23 @@
         </div>
 
         <div class="card">
-          <h2>Export & Záloha dat</h2>
+          <h2>Export & Import zálohy</h2>
           <p class="muted small" style="margin: 6px 0 12px;">
-            Stáhni si historii jídel do Excelu (CSV) nebo kompletní zálohu celého účtu (JSON).
+            Stáhni si historii jídel do Excelu (CSV) nebo kompletní zálohu účtu (JSON), kterou můžeš kdykoli znovu naimportovat.
           </p>
           <div class="export-btns">
             <a class="btn btn-secondary" href="/api/export?format=csv" download>⬇ Export CSV (Excel)</a>
             <a class="btn btn-secondary" href="/api/export?format=json" download>⬇ Export JSON (záloha)</a>
+          </div>
+          <div class="import-box">
+            <label class="checkbox-label" style="margin-bottom: 8px; font-size: 0.82rem; color: var(--muted);">
+              <input type="checkbox" id="importReplaceCheck" />
+              <span>Přepsat stávající data (jinak se jen sloučí bez duplicit)</span>
+            </label>
+            <label class="btn btn-primary" style="width: 100%;" id="importJsonBtn">
+              ⬆ Importovat JSON zálohu
+              <input type="file" id="importJsonInput" accept=".json,application/json" hidden />
+            </label>
           </div>
         </div>
       </section>
@@ -628,6 +638,6 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js?v=17"></script>
+  <script src="/static/app.js?v=18"></script>
 </body>
 </html>

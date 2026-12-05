@@ -1742,6 +1742,34 @@
     showToast("Kalorie AI nainstalována ✓");
   });
 
+  async function handleImportJson(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const replace = Boolean(el("importReplaceCheck")?.checked);
+    if (replace && !confirm("Opravdu přepsat všechna tvoje stávající data touto zálohou?")) {
+      e.target.value = "";
+      return;
+    }
+
+    const btn = el("importJsonBtn");
+    if (btn) btn.style.pointerEvents = "none";
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      fd.append("replace", replace ? "true" : "false");
+      const res = await api("/api/import", { method: "POST", body: fd });
+      showToast(
+        `Import hotov: ${res.meals_imported} jídel, ${res.weights_imported} vah, ${res.habits_imported} dní návyků ✓`
+      );
+      await Promise.all([loadDay(), loadGoalsForm()]);
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      if (btn) btn.style.pointerEvents = "";
+      e.target.value = "";
+    }
+  }
+
   // --- Wire Events ---
 
   el("prevDayBtn").addEventListener("click", () => setDate(shiftDate(currentDate, -1)));
@@ -1849,6 +1877,7 @@
 
   el("goalsForm").addEventListener("submit", handleSaveGoals);
   el("calcTdeeBtn").addEventListener("click", calculateTdee);
+  el("importJsonInput")?.addEventListener("change", handleImportJson);
   el("authForm")?.addEventListener("submit", handleAuthSubmit);
   el("apiKeyForm")?.addEventListener("submit", handleSaveApiKey);
   el("accurateModelSelect")?.addEventListener("change", handleAccurateModelChange);
