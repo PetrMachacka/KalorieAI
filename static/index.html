@@ -11,7 +11,7 @@
   <link rel="manifest" href="/static/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=8" />
+  <link rel="stylesheet" href="/static/styles.css?v=9" />
 </head>
 <body>
   <div class="app-shell">
@@ -145,13 +145,13 @@
         <!-- AI Quick Log Card -->
         <div class="card log-card">
           <div class="card-title-row">
-            <h2>Přidat jídlo přes Gemini</h2>
+            <h2>Přidat jídlo</h2>
             <div class="mode-toggle" id="modeToggle" role="group" aria-label="Režim AI">
               <button type="button" class="mode-btn active" data-mode="accurate" title="Gemini 4 Hydrogen — vyšší přesnost">
-                🎯 Přesný
+                <span>🎯</span><span>Přesný</span>
               </button>
               <button type="button" class="mode-btn" data-mode="fast" title="Gemini 3.5 Flash-Lite — nejrychlejší odezva">
-                ⚡ Rychlý
+                <span>⚡</span><span>Rychlý</span>
               </button>
             </div>
           </div>
@@ -162,8 +162,8 @@
           <form id="analyzeForm" class="analyze-form">
             <textarea
               id="mealTextInput"
-              rows="2"
-              placeholder="Napiš nebo nadiktuj, co jsi snědl/a (Enter = analyzovat, Shift+Enter = nový řádek), nebo vlož fotku přes Ctrl+V..."
+              rows="3"
+              placeholder="Popiš jídlo, nadiktuj ho nebo přidej fotku..."
             ></textarea>
 
             <div class="photo-row">
@@ -179,7 +179,7 @@
                   🎤 Hlas
                 </button>
               </div>
-              <button type="submit" class="btn btn-primary" id="analyzeBtn">
+              <button type="submit" class="btn btn-primary analyze-submit-btn" id="analyzeBtn">
                 ✨ Analyzovat
               </button>
             </div>
@@ -479,6 +479,6 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js?v=8"></script>
+  <script src="/static/app.js?v=9"></script>
 </body>
 </html>

@@ -164,6 +164,7 @@ body {
 
 .mode-toggle {
   display: inline-flex;
+  flex-shrink: 0;
   background: var(--surface-2);
   border: 1px solid var(--border);
   border-radius: 999px;
@@ -172,13 +173,17 @@ body {
 }
 
 .mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
   background: transparent;
   border: none;
   color: var(--muted);
   font: inherit;
   font-size: 0.76rem;
   font-weight: 600;
-  padding: 4px 10px;
+  padding: 5px 10px;
   border-radius: 999px;
   cursor: pointer;
   transition: background 0.15s ease, color 0.15s ease;
@@ -440,18 +445,26 @@ select:focus {
   gap: 10px;
 }
 
+#mealTextInput {
+  min-height: 76px;
+  resize: vertical;
+}
+
 .photo-row {
   display: flex;
   gap: 8px;
   justify-content: space-between;
   align-items: center;
-  flex-wrap: wrap;
 }
 
 .photo-row-left {
   display: flex;
   gap: 8px;
   align-items: center;
+}
+
+.photo-row .btn {
+  white-space: nowrap;
 }
 
 .btn {
@@ -1149,6 +1162,23 @@ select:focus {
 @media (max-width: 560px) {
   .macros-grid {
     grid-template-columns: 1fr;
+  }
+  .photo-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .photo-row-left {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+  }
+  .photo-row-left .btn {
+    padding: 10px 6px;
+    font-size: 0.85rem;
+  }
+  .analyze-submit-btn {
+    width: 100%;
+    padding: 12px 16px;
   }
   .review-meta {
     grid-template-columns: 1fr;
