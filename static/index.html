@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#10b981" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Kalorie AI" />
+  <title>Kalorie AI — Chytrý kalorický deník</title>
+  <link rel="manifest" href="/static/manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <h1>Kalorie AI</h1>
+      </div>
+      <div class="date-nav" id="dateNav">
+        <button class="icon-btn" id="prevDayBtn" aria-label="Předchozí den">‹</button>
+        <label class="date-label">
+          <span id="dateDisplay">Dnes</span>
+          <input type="date" id="datePicker" aria-label="Vybrat datum" />
+        </label>
+        <button class="icon-btn" id="nextDayBtn" aria-label="Další den">›</button>
+      </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="main-content">
+      <!-- TAB 1: DIARY -->
+      <section id="tab-diary" class="tab-panel active">
+        <!-- Daily Summary Card -->
+        <div class="card summary-card">
+          <div class="summary-top">
+            <div class="kcal-ring-wrap">
+              <svg class="kcal-ring" viewBox="0 0 120 120">
+                <circle class="ring-bg" cx="60" cy="60" r="50" />
+                <circle class="ring-fg" id="kcalRingFg" cx="60" cy="60" r="50" />
+              </svg>
+              <div class="kcal-ring-center">
+                <div class="kcal-remaining" id="kcalRemaining">2200</div>
+                <div class="kcal-remaining-label" id="kcalRemainingLabel">zbývá kcal</div>
+              </div>
+            </div>
+            <div class="summary-numbers">
+              <div class="stat-row">
+                <span class="muted">Snědeno</span>
+                <strong id="kcalEaten">0 kcal</strong>
+              </div>
+              <div class="stat-row">
+                <span class="muted">Denní cíl</span>
+                <strong id="kcalGoal">2200 kcal</strong>
+              </div>
+              <div class="stat-row">
+                <span class="muted">Vláknina</span>
+                <strong id="fiberStat">0 / 30 g</strong>
+              </div>
+            </div>
+          </div>
+
+          <div class="macros-grid">
+            <div class="macro-box">
+              <div class="macro-head">
+                <span>Bílkoviny</span>
+                <span id="proteinText">0 / 140 g</span>
+              </div>
+              <div class="progress-track">
+                <div class="progress-fill protein" id="proteinBar"></div>
+              </div>
+            </div>
+            <div class="macro-box">
+              <div class="macro-head">
+                <span>Sacharidy</span>
+                <span id="carbsText">0 / 240 g</span>
+              </div>
+              <div class="progress-track">
+                <div class="progress-fill carbs" id="carbsBar"></div>
+              </div>
+            </div>
+            <div class="macro-box">
+              <div class="macro-head">
+                <span>Tuky</span>
+                <span id="fatText">0 / 70 g</span>
+              </div>
+              <div class="progress-track">
+                <div class="progress-fill fat" id="fatBar"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- AI Quick Log Card -->
+        <div class="card log-card">
+          <div class="card-title-row">
+            <h2>Přidat jídlo přes Gemini</h2>
+            <div class="mode-toggle" id="modeToggle" role="group" aria-label="Režim AI">
+              <button type="button" class="mode-btn active" data-mode="accurate" title="Gemini 4 Hydrogen — vyšší přesnost">
+                🎯 Přesný
+              </button>
+              <button type="button" class="mode-btn" data-mode="fast" title="Gemini 3.5 Flash-Lite — nejrychlejší odezva">
+                ⚡ Rychlý
+              </button>
+            </div>
+          </div>
+          <form id="analyzeForm" class="analyze-form">
+            <textarea
+              id="mealTextInput"
+              rows="2"
+              placeholder="Napiš, co jsi snědl/a (např. 2 míchaná vejce na másle, krajíc Šumavy), vlož fotku přes Ctrl+V, nebo vyber soubor..."
+            ></textarea>
+
+            <div class="photo-row">
+              <label class="btn btn-secondary file-btn">
+                📷 Fotka / Galerie
+                <input type="file" id="mealImageInput" accept="image/*" hidden />
+              </label>
+              <button type="submit" class="btn btn-primary" id="analyzeBtn">
+                ✨ Analyzovat
+              </button>
+            </div>
+
+            <div id="imagePreviewWrap" class="image-preview-wrap hidden">
+              <img id="imagePreview" alt="Náhled jídla" />
+              <button type="button" class="remove-img-btn" id="removeImageBtn" title="Odebrat fotku">✕</button>
+            </div>
+          </form>
+
+          <div id="analyzeError" class="alert alert-error hidden"></div>
+        </div>
+
+        <!-- Editable AI Review Panel -->
+        <div id="reviewCard" class="card review-card hidden">
+          <div class="card-title-row">
+            <h2 id="reviewHeading">Návrh od Gemini — zkontroluj a ulož</h2>
+            <button type="button" class="icon-btn" id="closeReviewBtn" title="Zavřít">✕</button>
+          </div>
+
+          <div class="review-meta">
+            <label class="field">
+              <span>Název jídla</span>
+              <input type="text" id="reviewMealName" />
+            </label>
+            <label class="field">
+              <span>Chod</span>
+              <select id="reviewMealType">
+                <option value="breakfast">Snídaně</option>
+                <option value="morning_snack">Dopolední svačina</option>
+                <option value="lunch">Oběd</option>
+                <option value="afternoon_snack">Odpolední svačina</option>
+                <option value="dinner">Večeře</option>
+                <option value="evening_snack">Večerní svačina</option>
+              </select>
+            </label>
+          </div>
+
+          <div id="reviewAssumptions" class="assumptions-box hidden"></div>
+          <div id="reviewQuestion" class="question-box hidden"></div>
+
+          <div class="review-items-head">
+            <span>Položky (změna gramů automaticky přepočítá makra)</span>
+            <button type="button" class="btn btn-ghost btn-sm" id="addItemBtn">+ Položka</button>
+          </div>
+          <div id="reviewItemsList" class="review-items-list"></div>
+
+          <div class="review-totals" id="reviewTotals"></div>
+
+          <!-- Follow-up AI Refinement -->
+          <div id="refineWrap" class="refine-wrap">
+            <input
+              type="text"
+              id="refineInput"
+              placeholder="Upravit přes AI (např. byla to jen půlka rýže a bez másla)..."
+            />
+            <button type="button" class="btn btn-secondary" id="refineBtn">Upravit</button>
+          </div>
+
+          <div class="review-actions">
+            <label class="checkbox-label">
+              <input type="checkbox" id="reviewFavoriteCheck" />
+              <span>Uložit i do oblíbených ★</span>
+            </label>
+            <button type="button" class="btn btn-primary" id="saveMealBtn">
+              Uložit do deníku
+            </button>
+          </div>
+        </div>
+
+        <!-- Meal Slots List -->
+        <div id="mealsContainer" class="meals-container"></div>
+      </section>
+
+      <!-- TAB 2: FAVORITES & RECENT -->
+      <section id="tab-favorites" class="tab-panel">
+        <div class="card">
+          <h2>Oblíbená jídla ★</h2>
+          <p class="muted small">Přidání jedním kliknutím bez volání Gemini API.</p>
+          <div id="favoritesList" class="saved-list"></div>
+        </div>
+        <div class="card">
+          <h2>Nedávná jídla</h2>
+          <div id="recentList" class="saved-list"></div>
+        </div>
+      </section>
+
+      <!-- TAB 3: WEEKLY STATS -->
+      <section id="tab-stats" class="tab-panel">
+        <div class="card">
+          <div class="card-title-row">
+            <h2>Posledních 7 dní</h2>
+            <span class="badge" id="weekAvgBadge">Průměr: 0 kcal</span>
+          </div>
+          <div id="weekChart" class="week-chart"></div>
+          <div id="weekTable" class="week-table"></div>
+        </div>
+      </section>
+
+      <!-- TAB 4: GOALS & TDEE CALCULATOR -->
+      <section id="tab-goals" class="tab-panel">
+        <div class="card">
+          <h2>Denní cíle</h2>
+          <form id="goalsForm" class="goals-form">
+            <div class="goals-grid">
+              <label class="field">
+                <span>Kalorie (kcal)</span>
+                <input type="number" id="goalKcal" min="800" max="8000" step="10" required />
+              </label>
+              <label class="field">
+                <span>Bílkoviny (g)</span>
+                <input type="number" id="goalProtein" min="20" max="500" step="1" required />
+              </label>
+              <label class="field">
+                <span>Sacharidy (g)</span>
+                <input type="number" id="goalCarbs" min="0" max="1000" step="1" required />
+              </label>
+              <label class="field">
+                <span>Tuky (g)</span>
+                <input type="number" id="goalFat" min="10" max="300" step="1" required />
+              </label>
+              <label class="field">
+                <span>Vláknina (g)</span>
+                <input type="number" id="goalFiber" min="5" max="100" step="1" required />
+              </label>
+            </div>
+            <button type="submit" class="btn btn-primary">Uložit cíle</button>
+            <span id="goalsSavedMsg" class="saved-msg hidden">Uloženo ✓</span>
+          </form>
+        </div>
+
+        <div class="card">
+          <h2>Kalkulačka denního příjmu (TDEE)</h2>
+          <p class="muted small">Spočítá doporučené kalorie a makra (Mifflin-St Jeor) a předvyplní formulář výše.</p>
+          <div class="goals-grid">
+            <label class="field">
+              <span>Pohlaví</span>
+              <select id="calcSex">
+                <option value="male">Muž</option>
+                <option value="female">Žena</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Věk</span>
+              <input type="number" id="calcAge" value="28" min="14" max="100" />
+            </label>
+            <label class="field">
+              <span>Výška (cm)</span>
+              <input type="number" id="calcHeight" value="180" min="120" max="230" />
+            </label>
+            <label class="field">
+              <span>Váha (kg)</span>
+              <input type="number" id="calcWeight" value="80" min="35" max="250" />
+            </label>
+            <label class="field">
+              <span>Aktivita</span>
+              <select id="calcActivity">
+                <option value="1.2">Sedavá (málo pohybu)</option>
+                <option value="1.375">Lehká (1–3× týdně)</option>
+                <option value="1.55" selected>Střední (3–5× týdně)</option>
+                <option value="1.725">Vysoká (6–7× týdně)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Cíl</span>
+              <select id="calcGoalMode">
+                <option value="-450">Hubnutí (−450 kcal)</option>
+                <option value="0" selected>Udržování</option>
+                <option value="300">Nabírání (+300 kcal)</option>
+              </select>
+            </label>
+          </div>
+          <button type="button" class="btn btn-secondary" id="calcTdeeBtn" style="margin-top: 12px;">
+            Spočítat a předvyplnit
+          </button>
+        </div>
+      </section>
+    </main>
+
+    <!-- Bottom Navigation -->
+    <nav class="bottom-nav">
+      <button class="nav-item active" data-tab="diary">
+        <span>🍽️</span>
+        <small>Deník</small>
+      </button>
+      <button class="nav-item" data-tab="favorites">
+        <span>★</span>
+        <small>Oblíbené</small>
+      </button>
+      <button class="nav-item" data-tab="stats">
+        <span>📊</span>
+        <small>Přehled</small>
+      </button>
+      <button class="nav-item" data-tab="goals">
+        <span>🎯</span>
+        <small>Cíle</small>
+      </button>
+    </nav>
+  </div>
+
+  <div id="authOverlay" class="auth-overlay hidden">
+    <div class="card auth-card">
+      <div class="brand" style="margin-bottom: 12px;">
+        <span class="brand-dot"></span>
+        <h1>Kalorie AI</h1>
+      </div>
+      <p class="muted small" style="margin-bottom: 12px;">
+        Zadej heslo pro přístup do deníku.
+      </p>
+      <form id="authForm" class="analyze-form">
+        <input type="password" id="authPasswordInput" placeholder="Heslo / PIN" autocomplete="current-password" required />
+        <button type="submit" class="btn btn-primary" id="authSubmitBtn">Přihlásit se</button>
+      </form>
+      <div id="authError" class="alert alert-error hidden"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

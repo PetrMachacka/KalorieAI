@@ -1,0 +1,893 @@
+(() => {
+  "use strict";
+
+  const MEAL_SLOTS = [
+    { key: "breakfast", label: "Snídaně" },
+    { key: "morning_snack", label: "Dopolední svačina" },
+    { key: "lunch", label: "Oběd" },
+    { key: "afternoon_snack", label: "Odpolední svačina" },
+    { key: "dinner", label: "Večeře" },
+    { key: "evening_snack", label: "Večerní svačina" },
+  ];
+
+  const SLOT_LABELS = Object.fromEntries(MEAL_SLOTS.map((s) => [s.key, s.label]));
+  const RING_CIRCUMFERENCE = 2 * Math.PI * 50; // r=50
+
+  // --- App State ---
+  let currentDate = formatLocalDate(new Date());
+  let currentDayData = null;
+  let draftMeal = null; // { meal_name, meal_type, items, assumptions, clarification_question, interaction_id, editingMealId }
+  let selectedImageFile = null;
+  let selectedMode = "accurate";
+
+  // --- DOM refs ---
+  const el = (id) => document.getElementById(id);
+
+  function formatLocalDate(d) {
+    const year = d.getFullYear();
+    const month = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${year}-${month}-${day}`;
+  }
+
+  function shiftDate(isoDate, deltaDays) {
+    const [y, m, d] = isoDate.split("-").map(Number);
+    const dt = new Date(y, m - 1, d + deltaDays);
+    return formatLocalDate(dt);
+  }
+
+  function prettyDate(isoDate) {
+    const today = formatLocalDate(new Date());
+    const yesterday = shiftDate(today, -1);
+    const tomorrow = shiftDate(today, 1);
+    if (isoDate === today) return "Dnes";
+    if (isoDate === yesterday) return "Včera";
+    if (isoDate === tomorrow) return "Zítra";
+    const [y, m, d] = isoDate.split("-").map(Number);
+    return new Date(y, m - 1, d).toLocaleDateString("cs-CZ", {
+      weekday: "short",
+      day: "numeric",
+      month: "numeric",
+    });
+  }
+
+  function showToast(msg) {
+    const toast = el("toast");
+    toast.textContent = msg;
+    toast.classList.remove("hidden");
+    clearTimeout(showToast._timer);
+    showToast._timer = setTimeout(() => toast.classList.add("hidden"), 2600);
+  }
+
+  async function api(url, options = {}, timeoutMs = 75000) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, { ...options, signal: controller.signal });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401 && !url.startsWith("/api/auth/")) {
+        showAuthOverlay();
+        throw new Error(data.detail || "Vyžadováno přihlášení.");
+      }
+      if (!res.ok) {
+        throw new Error(data.detail || `Chyba serveru (${res.status})`);
+      }
+      return data;
+    } catch (err) {
+      if (err.name === "AbortError") {
+        throw new Error("Vypršel časový limit požadavku (75 s). Zkus to prosím znovu.");
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function showAuthOverlay() {
+    el("authOverlay")?.classList.remove("hidden");
+    el("authPasswordInput")?.focus();
+  }
+
+  function hideAuthOverlay() {
+    el("authOverlay")?.classList.add("hidden");
+    if (el("authPasswordInput")) el("authPasswordInput").value = "";
+    el("authError")?.classList.add("hidden");
+  }
+
+  async function handleAuthSubmit(e) {
+    e.preventDefault();
+    const pwd = el("authPasswordInput").value;
+    const errEl = el("authError");
+    errEl.classList.add("hidden");
+    const btn = el("authSubmitBtn");
+    btn.disabled = true;
+    try {
+      await api("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: pwd }),
+      });
+      hideAuthOverlay();
+      showToast("Přihlášeno ✓");
+      await loadDay();
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove("hidden");
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  function escapeHtml(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  // --- Navigation & Date ---
+
+  function setDate(isoDate) {
+    currentDate = isoDate;
+    el("datePicker").value = isoDate;
+    el("dateDisplay").textContent = prettyDate(isoDate);
+    loadDay();
+  }
+
+  function switchTab(tabName) {
+    document.querySelectorAll(".tab-panel").forEach((p) => {
+      p.classList.toggle("active", p.id === `tab-${tabName}`);
+    });
+    document.querySelectorAll(".nav-item").forEach((b) => {
+      b.classList.toggle("active", b.dataset.tab === tabName);
+    });
+    if (tabName === "favorites") loadFavoritesAndRecent();
+    if (tabName === "stats") loadWeeklyStats();
+    if (tabName === "goals") loadGoalsForm();
+  }
+
+  // --- Diary Loading & Rendering ---
+
+  async function loadDay() {
+    try {
+      currentDayData = await api(`/api/day/${currentDate}`);
+      renderSummary(currentDayData);
+      renderMealSlots(currentDayData.meals);
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  function renderSummary(data) {
+    const { goals, totals, remaining } = data;
+    const ratio = goals.daily_kcal > 0 ? totals.kcal / goals.daily_kcal : 0;
+    const clamped = Math.min(Math.max(ratio, 0), 1);
+
+    const ring = el("kcalRingFg");
+    ring.style.strokeDasharray = String(RING_CIRCUMFERENCE);
+    ring.style.strokeDashoffset = String(RING_CIRCUMFERENCE * (1 - clamped));
+    ring.classList.toggle("over", remaining.kcal < 0);
+
+    el("kcalRemaining").textContent = Math.round(Math.abs(remaining.kcal));
+    el("kcalRemainingLabel").textContent = remaining.kcal < 0 ? "navíc kcal" : "zbývá kcal";
+    el("kcalEaten").textContent = `${Math.round(totals.kcal)} kcal`;
+    el("kcalGoal").textContent = `${Math.round(goals.daily_kcal)} kcal`;
+    el("fiberStat").textContent = `${totals.fiber_g.toFixed(1)} / ${Math.round(goals.fiber_g)} g`;
+
+    updateMacroBar("protein", totals.protein_g, goals.protein_g);
+    updateMacroBar("carbs", totals.carbs_g, goals.carbs_g);
+    updateMacroBar("fat", totals.fat_g, goals.fat_g);
+  }
+
+  function updateMacroBar(name, value, goal) {
+    const pct = goal > 0 ? Math.min((value / goal) * 100, 100) : 0;
+    el(`${name}Text`).textContent = `${Math.round(value)} / ${Math.round(goal)} g`;
+    el(`${name}Bar`).style.width = `${pct}%`;
+  }
+
+  function renderMealSlots(meals) {
+    const container = el("mealsContainer");
+    const grouped = Object.fromEntries(MEAL_SLOTS.map((s) => [s.key, []]));
+    for (const m of meals) {
+      if (grouped[m.meal_type]) grouped[m.meal_type].push(m);
+      else grouped.lunch.push(m);
+    }
+
+    container.innerHTML = MEAL_SLOTS.map((slot) => {
+      const slotMeals = grouped[slot.key];
+      const slotKcal = slotMeals.reduce((sum, m) => sum + m.total_kcal, 0);
+
+      const body =
+        slotMeals.length === 0
+          ? `<div class="slot-empty">Zatím nic nezapsáno</div>`
+          : slotMeals
+              .map(
+                (m) => `
+          <div class="meal-entry" data-meal-id="${m.id}">
+            <div class="meal-entry-top">
+              <div>
+                <div class="meal-entry-title">${escapeHtml(m.meal_name)}</div>
+                <div class="meal-entry-macros">
+                  <strong>${Math.round(m.total_kcal)} kcal</strong> ·
+                  B ${m.total_protein_g.toFixed(1)} g ·
+                  S ${m.total_carbs_g.toFixed(1)} g ·
+                  T ${m.total_fat_g.toFixed(1)} g
+                </div>
+              </div>
+              <div class="meal-entry-actions">
+                <button class="icon-btn ${m.is_favorite ? "fav-active" : ""}" data-action="fav" data-id="${m.id}" title="Oblíbené">★</button>
+                <button class="icon-btn" data-action="edit" data-id="${m.id}" title="Upravit">✎</button>
+                <button class="icon-btn" data-action="delete" data-id="${m.id}" title="Smazat">🗑</button>
+              </div>
+            </div>
+            <div class="meal-items-mini">
+              ${m.items
+                .map(
+                  (it) => `
+                <div>
+                  <span>${escapeHtml(it.name)} (${Math.round(it.estimated_grams)} g)</span>
+                  <span>${Math.round(it.kcal)} kcal</span>
+                </div>`
+                )
+                .join("")}
+            </div>
+          </div>`
+              )
+              .join("");
+
+      return `
+        <div class="slot-card">
+          <div class="slot-header">
+            <h3>${slot.label}</h3>
+            <span class="slot-kcal">${Math.round(slotKcal)} kcal</span>
+          </div>
+          ${body}
+        </div>`;
+    }).join("");
+  }
+
+  // --- AI Analyze & Review Flow ---
+
+  async function compressImageFile(file, maxDim = 1280, quality = 0.85) {
+    try {
+      const bitmap = await createImageBitmap(file);
+      const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
+      const width = Math.max(1, Math.round(bitmap.width * scale));
+      const height = Math.max(1, Math.round(bitmap.height * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(bitmap, 0, 0, width, height);
+      bitmap.close();
+
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
+      if (!blob) return file;
+      const baseName = (file.name || "meal").replace(/\.[^.]+$/, "");
+      return new File([blob], `${baseName}.jpg`, { type: "image/jpeg" });
+    } catch {
+      return file;
+    }
+  }
+
+  async function handleAnalyzeSubmit(e) {
+    e.preventDefault();
+    const text = el("mealTextInput").value.trim();
+    const errorBox = el("analyzeError");
+    errorBox.classList.add("hidden");
+
+    if (!text && !selectedImageFile) {
+      errorBox.textContent = "Napiš popis jídla nebo vyber fotku.";
+      errorBox.classList.remove("hidden");
+      return;
+    }
+
+    const btn = el("analyzeBtn");
+    btn.disabled = true;
+    btn.textContent = "⏳ Analyzuji...";
+
+    try {
+      const formData = new FormData();
+      formData.append("mode", selectedMode);
+      if (text) formData.append("text", text);
+      if (selectedImageFile) {
+        const uploadFile = await compressImageFile(selectedImageFile);
+        formData.append("image", uploadFile);
+      }
+
+      const res = await api("/api/analyze", { method: "POST", body: formData });
+      openReviewPanel({
+        meal_name: res.analysis.meal_name,
+        meal_type: res.analysis.meal_type_suggestion,
+        items: res.analysis.items,
+        assumptions: res.analysis.assumptions || [],
+        clarification_question: res.analysis.clarification_question || null,
+        interaction_id: res.interaction_id,
+        editingMealId: null,
+      });
+    } catch (err) {
+      errorBox.textContent = err.message;
+      errorBox.classList.remove("hidden");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "✨ Analyzovat";
+    }
+  }
+
+  function openReviewPanel(draft) {
+    draftMeal = {
+      ...draft,
+      items: draft.items.map((it) => ({ ...it })),
+    };
+
+    el("reviewHeading").textContent = draft.editingMealId
+      ? "Upravit uložené jídlo"
+      : "Návrh od Gemini — zkontroluj a ulož";
+    el("reviewMealName").value = draftMeal.meal_name;
+    el("reviewMealType").value = draftMeal.meal_type;
+    el("reviewFavoriteCheck").checked = false;
+    el("reviewFavoriteCheck").parentElement.classList.toggle("hidden", Boolean(draft.editingMealId));
+    el("refineWrap").classList.toggle("hidden", !draftMeal.interaction_id);
+    el("saveMealBtn").textContent = draft.editingMealId ? "Uložit změny" : "Uložit do deníku";
+
+    const assumptionsEl = el("reviewAssumptions");
+    if (draftMeal.assumptions && draftMeal.assumptions.length > 0) {
+      assumptionsEl.innerHTML =
+        `<strong>Odhadované předpoklady:</strong><ul>` +
+        draftMeal.assumptions.map((a) => `<li>${escapeHtml(a)}</li>`).join("") +
+        `</ul>`;
+      assumptionsEl.classList.remove("hidden");
+    } else {
+      assumptionsEl.classList.add("hidden");
+    }
+
+    const qEl = el("reviewQuestion");
+    if (draftMeal.clarification_question) {
+      qEl.textContent = `💡 ${draftMeal.clarification_question}`;
+      qEl.classList.remove("hidden");
+    } else {
+      qEl.classList.add("hidden");
+    }
+
+    renderReviewItems();
+    el("reviewCard").classList.remove("hidden");
+    el("reviewCard").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  function renderReviewItems() {
+    const list = el("reviewItemsList");
+    list.innerHTML = draftMeal.items
+      .map(
+        (it, idx) => `
+      <div class="review-item-row" data-idx="${idx}">
+        <div class="review-item-top">
+          <input type="text" data-field="name" value="${escapeHtml(it.name)}" placeholder="Název položky" />
+          <button type="button" class="icon-btn" data-remove-idx="${idx}" title="Odebrat položku">✕</button>
+        </div>
+        <div class="review-item-nums">
+          <label class="mini-field">
+            <span>Gramy</span>
+            <input type="number" step="1" min="0" data-field="estimated_grams" value="${Math.round(it.estimated_grams)}" />
+          </label>
+          <label class="mini-field">
+            <span>kcal</span>
+            <input type="number" step="1" min="0" data-field="kcal" value="${Math.round(it.kcal)}" />
+          </label>
+          <label class="mini-field">
+            <span>Bílkoviny</span>
+            <input type="number" step="0.1" min="0" data-field="protein_g" value="${Number(it.protein_g).toFixed(1)}" />
+          </label>
+          <label class="mini-field">
+            <span>Sacharidy</span>
+            <input type="number" step="0.1" min="0" data-field="carbs_g" value="${Number(it.carbs_g).toFixed(1)}" />
+          </label>
+          <label class="mini-field">
+            <span>Tuky</span>
+            <input type="number" step="0.1" min="0" data-field="fat_g" value="${Number(it.fat_g).toFixed(1)}" />
+          </label>
+        </div>
+      </div>`
+      )
+      .join("");
+
+    updateReviewTotals();
+  }
+
+  function updateReviewTotals() {
+    const sum = (key) => draftMeal.items.reduce((acc, it) => acc + (Number(it[key]) || 0), 0);
+    el("reviewTotals").innerHTML = `
+      <span>Celkem: ${Math.round(sum("kcal"))} kcal</span>
+      <span>B ${sum("protein_g").toFixed(1)} g · S ${sum("carbs_g").toFixed(1)} g · T ${sum("fat_g").toFixed(1)} g · Vláknina ${sum("fiber_g").toFixed(1)} g</span>
+    `;
+  }
+
+  function handleReviewItemInput(e) {
+    const input = e.target;
+    const row = input.closest(".review-item-row");
+    if (!row || !draftMeal) return;
+
+    const idx = Number(row.dataset.idx);
+    const field = input.dataset.field;
+    const item = draftMeal.items[idx];
+    if (!item || !field) return;
+
+    if (field === "name") {
+      item.name = input.value;
+      return;
+    }
+
+    const newVal = Math.max(0, parseFloat(input.value) || 0);
+    if (field === "estimated_grams" && item.estimated_grams > 0) {
+      const factor = newVal / item.estimated_grams;
+      item.estimated_grams = newVal;
+      item.kcal = round1(item.kcal * factor);
+      item.protein_g = round1(item.protein_g * factor);
+      item.carbs_g = round1(item.carbs_g * factor);
+      item.fat_g = round1(item.fat_g * factor);
+      item.fiber_g = round1((item.fiber_g || 0) * factor);
+      // Sync sibling inputs in this row without stealing focus
+      row.querySelector('[data-field="kcal"]').value = Math.round(item.kcal);
+      row.querySelector('[data-field="protein_g"]').value = item.protein_g.toFixed(1);
+      row.querySelector('[data-field="carbs_g"]').value = item.carbs_g.toFixed(1);
+      row.querySelector('[data-field="fat_g"]').value = item.fat_g.toFixed(1);
+    } else {
+      item[field] = newVal;
+    }
+    updateReviewTotals();
+  }
+
+  function round1(n) {
+    return Math.round(n * 10) / 10;
+  }
+
+  async function handleRefine() {
+    if (!draftMeal || !draftMeal.interaction_id) return;
+    const correction = el("refineInput").value.trim();
+    if (!correction) return;
+
+    const btn = el("refineBtn");
+    btn.disabled = true;
+    btn.textContent = "⏳...";
+
+    try {
+      const res = await api("/api/refine", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          interaction_id: draftMeal.interaction_id,
+          correction_text: correction,
+          mode: selectedMode,
+        }),
+      });
+      el("refineInput").value = "";
+      openReviewPanel({
+        meal_name: res.analysis.meal_name,
+        meal_type: res.analysis.meal_type_suggestion,
+        items: res.analysis.items,
+        assumptions: res.analysis.assumptions || [],
+        clarification_question: res.analysis.clarification_question || null,
+        interaction_id: res.interaction_id,
+        editingMealId: null,
+      });
+      showToast("Návrh upraven přes Gemini");
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Upravit";
+    }
+  }
+
+  async function handleSaveMeal() {
+    if (!draftMeal || draftMeal.items.length === 0) {
+      showToast("Přidej alespoň jednu položku.");
+      return;
+    }
+
+    const mealName = el("reviewMealName").value.trim() || "Jídlo";
+    const mealType = el("reviewMealType").value;
+    const cleanItems = draftMeal.items.map((it) => ({
+      name: it.name.trim() || "Položka",
+      estimated_grams: Number(it.estimated_grams) || 0,
+      kcal: Number(it.kcal) || 0,
+      protein_g: Number(it.protein_g) || 0,
+      carbs_g: Number(it.carbs_g) || 0,
+      fat_g: Number(it.fat_g) || 0,
+      fiber_g: Number(it.fiber_g) || 0,
+      sugar_g: it.sugar_g ?? null,
+      salt_g: it.salt_g ?? null,
+      confidence: it.confidence || "medium",
+    }));
+
+    const btn = el("saveMealBtn");
+    btn.disabled = true;
+
+    try {
+      if (draftMeal.editingMealId) {
+        await api(`/api/meals/${draftMeal.editingMealId}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            logged_date: currentDate,
+            meal_type: mealType,
+            meal_name: mealName,
+            items: cleanItems,
+            assumptions: draftMeal.assumptions || [],
+          }),
+        });
+        showToast("Jídlo aktualizováno");
+      } else {
+        await api("/api/meals", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            logged_date: currentDate,
+            meal_type: mealType,
+            meal_name: mealName,
+            items: cleanItems,
+            assumptions: draftMeal.assumptions || [],
+            is_favorite: el("reviewFavoriteCheck").checked,
+            interaction_id: draftMeal.interaction_id,
+          }),
+        });
+        showToast("Uloženo do deníku ✓");
+        el("mealTextInput").value = "";
+        clearSelectedImage();
+      }
+
+      closeReviewPanel();
+      await loadDay();
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  function closeReviewPanel() {
+    draftMeal = null;
+    el("reviewCard").classList.add("hidden");
+  }
+
+  // --- Image Preview, Clipboard Paste & Drag-and-Drop ---
+
+  function setSelectedImageFile(file, sourceLabel = "") {
+    if (!file || !file.type.startsWith("image/")) return false;
+    const ext = (file.type.split("/")[1] || "png").replace(/[^a-z0-9]/gi, "") || "png";
+    const safeName = file.name && file.name.trim() ? file.name : `clipboard-image.${ext}`;
+    selectedImageFile = new File([file], safeName, { type: file.type });
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      el("imagePreview").src = reader.result;
+      el("imagePreviewWrap").classList.remove("hidden");
+    };
+    reader.readAsDataURL(selectedImageFile);
+    if (sourceLabel) showToast(sourceLabel);
+    return true;
+  }
+
+  function handleImageSelect(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setSelectedImageFile(file);
+  }
+
+  function handlePaste(e) {
+    const diaryActive = el("tab-diary").classList.contains("active");
+    if (!diaryActive) return;
+
+    const items = e.clipboardData?.items;
+    if (!items) return;
+
+    for (const item of items) {
+      if (item.type && item.type.startsWith("image/")) {
+        const file = item.getAsFile();
+        if (file && setSelectedImageFile(file, "Obrázek vložen ze schránky 📷")) {
+          e.preventDefault();
+          return;
+        }
+      }
+    }
+  }
+
+  function clearSelectedImage() {
+    selectedImageFile = null;
+    el("mealImageInput").value = "";
+    el("imagePreview").src = "";
+    el("imagePreviewWrap").classList.add("hidden");
+  }
+
+  // --- Meal List Actions ---
+
+  async function handleMealsClick(e) {
+    const btn = e.target.closest("[data-action]");
+    if (!btn) return;
+    const action = btn.dataset.action;
+    const id = Number(btn.dataset.id);
+
+    if (action === "delete") {
+      if (!confirm("Opravdu smazat toto jídlo?")) return;
+      try {
+        await api(`/api/meals/${id}`, { method: "DELETE" });
+        showToast("Smazáno");
+        await loadDay();
+      } catch (err) {
+        showToast(err.message);
+      }
+    } else if (action === "fav") {
+      try {
+        const updated = await api(`/api/meals/${id}/favorite`, { method: "POST" });
+        showToast(updated.is_favorite ? "Přidáno do oblíbených ★" : "Odebráno z oblíbených");
+        await loadDay();
+      } catch (err) {
+        showToast(err.message);
+      }
+    } else if (action === "edit") {
+      const meal = currentDayData?.meals.find((m) => m.id === id);
+      if (!meal) return;
+      openReviewPanel({
+        meal_name: meal.meal_name,
+        meal_type: meal.meal_type,
+        items: meal.items,
+        assumptions: meal.assumptions || [],
+        clarification_question: null,
+        interaction_id: null,
+        editingMealId: meal.id,
+      });
+    }
+  }
+
+  // --- Favorites & Recent ---
+
+  async function loadFavoritesAndRecent() {
+    try {
+      const [favs, recent] = await Promise.all([api("/api/favorites"), api("/api/recent?limit=15")]);
+      renderSavedList("favoritesList", favs.items, "Zatím nemáš žádná oblíbená jídla. Klikni na ★ u libovolného jídla v deníku.");
+      renderSavedList("recentList", recent.items, "Zatím žádná nedávná jídla.");
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  function renderSavedList(targetId, items, emptyText) {
+    const container = el(targetId);
+    if (!items.length) {
+      container.innerHTML = `<p class="muted small">${emptyText}</p>`;
+      return;
+    }
+    container.innerHTML = items
+      .map(
+        (m) => `
+      <div class="saved-row">
+        <div>
+          <div class="meal-entry-title">${escapeHtml(m.meal_name)}</div>
+          <div class="meal-entry-macros">
+            ${SLOT_LABELS[m.meal_type] || ""} · <strong>${Math.round(m.total_kcal)} kcal</strong> ·
+            B ${m.total_protein_g.toFixed(0)}g · S ${m.total_carbs_g.toFixed(0)}g · T ${m.total_fat_g.toFixed(0)}g
+          </div>
+        </div>
+        <button class="btn btn-primary btn-sm" data-relog-id="${m.id}">+ Přidat</button>
+      </div>`
+      )
+      .join("");
+  }
+
+  async function handleRelogClick(e) {
+    const btn = e.target.closest("[data-relog-id]");
+    if (!btn) return;
+    const id = Number(btn.dataset.relogId);
+    btn.disabled = true;
+    try {
+      await api(`/api/meals/${id}/relog`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ target_date: currentDate }),
+      });
+      showToast(`Přidáno do dne (${prettyDate(currentDate)}) ✓`);
+      await loadDay();
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  // --- Weekly Stats ---
+
+  async function loadWeeklyStats() {
+    try {
+      const stats = await api(`/api/stats/week?end_date=${currentDate}`);
+      el("weekAvgBadge").textContent = `Průměr: ${Math.round(stats.average_kcal)} kcal`;
+      const maxKcal = Math.max(stats.goals.daily_kcal * 1.15, ...stats.days.map((d) => d.kcal), 1);
+
+      el("weekChart").innerHTML = stats.days
+        .map((d) => {
+          const pct = Math.min((d.kcal / maxKcal) * 100, 100);
+          const over = d.kcal > stats.goals.daily_kcal;
+          const [y, m, day] = d.logged_date.split("-").map(Number);
+          const label = new Date(y, m - 1, day).toLocaleDateString("cs-CZ", { weekday: "short" });
+          return `
+            <div class="bar-col">
+              <div class="bar-val">${d.kcal > 0 ? Math.round(d.kcal) : "–"}</div>
+              <div class="bar-track">
+                <div class="bar-fill ${over ? "over" : ""}" style="height:${pct}%"></div>
+              </div>
+              <div class="bar-day">${label}</div>
+            </div>`;
+        })
+        .join("");
+
+      el("weekTable").innerHTML = [...stats.days]
+        .reverse()
+        .map(
+          (d) => `
+          <div class="week-table-row">
+            <span>${prettyDate(d.logged_date)} (${d.logged_date})</span>
+            <span><strong>${Math.round(d.kcal)} kcal</strong> · B ${Math.round(d.protein_g)}g · S ${Math.round(d.carbs_g)}g · T ${Math.round(d.fat_g)}g</span>
+          </div>`
+        )
+        .join("");
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  // --- Goals & TDEE Calculator ---
+
+  async function loadGoalsForm() {
+    try {
+      const g = await api("/api/goals");
+      el("goalKcal").value = Math.round(g.daily_kcal);
+      el("goalProtein").value = Math.round(g.protein_g);
+      el("goalCarbs").value = Math.round(g.carbs_g);
+      el("goalFat").value = Math.round(g.fat_g);
+      el("goalFiber").value = Math.round(g.fiber_g);
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  async function handleSaveGoals(e) {
+    e.preventDefault();
+    try {
+      await api("/api/goals", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          daily_kcal: Number(el("goalKcal").value),
+          protein_g: Number(el("goalProtein").value),
+          carbs_g: Number(el("goalCarbs").value),
+          fat_g: Number(el("goalFat").value),
+          fiber_g: Number(el("goalFiber").value),
+        }),
+      });
+      const msg = el("goalsSavedMsg");
+      msg.classList.remove("hidden");
+      setTimeout(() => msg.classList.add("hidden"), 2000);
+      await loadDay();
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  function calculateTdee() {
+    const sex = el("calcSex").value;
+    const age = Number(el("calcAge").value) || 28;
+    const height = Number(el("calcHeight").value) || 180;
+    const weight = Number(el("calcWeight").value) || 80;
+    const activity = Number(el("calcActivity").value) || 1.55;
+    const delta = Number(el("calcGoalMode").value) || 0;
+
+    // Mifflin-St Jeor equation
+    const bmr = 10 * weight + 6.25 * height - 5 * age + (sex === "male" ? 5 : -161);
+    const targetKcal = Math.max(1200, Math.round((bmr * activity + delta) / 10) * 10);
+
+    // Balanced macro split: ~1.8g protein/kg, ~28% fat, rest carbs
+    const protein = Math.round(weight * 1.8);
+    const fat = Math.round((targetKcal * 0.28) / 9);
+    const carbs = Math.max(50, Math.round((targetKcal - protein * 4 - fat * 9) / 4));
+    const fiber = Math.round((targetKcal / 1000) * 14);
+
+    el("goalKcal").value = targetKcal;
+    el("goalProtein").value = protein;
+    el("goalCarbs").value = carbs;
+    el("goalFat").value = fat;
+    el("goalFiber").value = fiber;
+    showToast(`Spočítáno: ${targetKcal} kcal — klikni na Uložit cíle`);
+  }
+
+  // --- Wire Events ---
+
+  el("prevDayBtn").addEventListener("click", () => setDate(shiftDate(currentDate, -1)));
+  el("nextDayBtn").addEventListener("click", () => setDate(shiftDate(currentDate, 1)));
+  el("datePicker").addEventListener("change", (e) => {
+    if (e.target.value) setDate(e.target.value);
+  });
+
+  document.querySelectorAll(".nav-item").forEach((btn) => {
+    btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+  });
+
+  el("analyzeForm").addEventListener("submit", handleAnalyzeSubmit);
+  el("mealImageInput").addEventListener("change", handleImageSelect);
+  el("removeImageBtn").addEventListener("click", clearSelectedImage);
+  document.addEventListener("paste", handlePaste);
+
+  document.querySelectorAll(".mode-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      selectedMode = btn.dataset.mode === "fast" ? "fast" : "accurate";
+      document.querySelectorAll(".mode-btn").forEach((b) => {
+        b.classList.toggle("active", b === btn);
+      });
+    });
+  });
+
+  const logCard = document.querySelector(".log-card");
+  if (logCard) {
+    logCard.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      logCard.classList.add("drag-over");
+    });
+    logCard.addEventListener("dragleave", () => {
+      logCard.classList.remove("drag-over");
+    });
+    logCard.addEventListener("drop", (e) => {
+      e.preventDefault();
+      logCard.classList.remove("drag-over");
+      const file = e.dataTransfer?.files?.[0];
+      if (file) setSelectedImageFile(file, "Obrázek přetažen 📷");
+    });
+  }
+
+  el("closeReviewBtn").addEventListener("click", closeReviewPanel);
+  el("reviewItemsList").addEventListener("input", handleReviewItemInput);
+  el("reviewItemsList").addEventListener("click", (e) => {
+    const rm = e.target.closest("[data-remove-idx]");
+    if (!rm || !draftMeal) return;
+    draftMeal.items.splice(Number(rm.dataset.removeIdx), 1);
+    renderReviewItems();
+  });
+  el("addItemBtn").addEventListener("click", () => {
+    if (!draftMeal) return;
+    draftMeal.items.push({
+      name: "Nová položka",
+      estimated_grams: 100,
+      kcal: 100,
+      protein_g: 5,
+      carbs_g: 10,
+      fat_g: 3,
+      fiber_g: 1,
+      confidence: "high",
+    });
+    renderReviewItems();
+  });
+
+  el("refineBtn").addEventListener("click", handleRefine);
+  el("refineInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      handleRefine();
+    }
+  });
+  el("saveMealBtn").addEventListener("click", handleSaveMeal);
+
+  el("mealsContainer").addEventListener("click", handleMealsClick);
+  el("favoritesList").addEventListener("click", handleRelogClick);
+  el("recentList").addEventListener("click", handleRelogClick);
+
+  el("goalsForm").addEventListener("submit", handleSaveGoals);
+  el("calcTdeeBtn").addEventListener("click", calculateTdee);
+  el("authForm")?.addEventListener("submit", handleAuthSubmit);
+
+  // Register PWA Service Worker
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    });
+  }
+
+  // Initial load
+  setDate(currentDate);
+})();

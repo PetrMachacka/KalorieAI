@@ -1,0 +1,363 @@
+"""SQLite storage layer for meal logs, favorites, daily summaries, and user goals."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Any, Optional
+
+from .schemas import FoodItem, MealLog, MealType, UserGoals
+
+DEFAULT_DB_PATH = Path("data/calories.db")
+
+
+class CalorieDB:
+    """Lightweight SQLite persistence for the calorie tracker."""
+
+    def __init__(self, db_path: str | Path = DEFAULT_DB_PATH) -> None:
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.init_db()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def init_db(self) -> None:
+        with self._connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS user_goals (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    daily_kcal REAL NOT NULL DEFAULT 2200,
+                    protein_g REAL NOT NULL DEFAULT 140,
+                    carbs_g REAL NOT NULL DEFAULT 240,
+                    fat_g REAL NOT NULL DEFAULT 70,
+                    fiber_g REAL NOT NULL DEFAULT 30
+                );
+
+                INSERT OR IGNORE INTO user_goals (id, daily_kcal, protein_g, carbs_g, fat_g, fiber_g)
+                VALUES (1, 2200, 140, 240, 70, 30);
+
+                CREATE TABLE IF NOT EXISTS meal_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    logged_date TEXT NOT NULL,
+                    logged_at TEXT NOT NULL,
+                    meal_type TEXT NOT NULL,
+                    meal_name TEXT NOT NULL,
+                    items_json TEXT NOT NULL,
+                    assumptions_json TEXT NOT NULL DEFAULT '[]',
+                    notes TEXT,
+                    is_favorite INTEGER NOT NULL DEFAULT 0,
+                    interaction_id TEXT,
+                    total_kcal REAL NOT NULL,
+                    total_protein_g REAL NOT NULL,
+                    total_carbs_g REAL NOT NULL,
+                    total_fat_g REAL NOT NULL,
+                    total_fiber_g REAL NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_meal_logs_date ON meal_logs (logged_date);
+                CREATE INDEX IF NOT EXISTS idx_meal_logs_fav ON meal_logs (is_favorite);
+                """
+            )
+
+    @staticmethod
+    def _compute_totals(items: list[FoodItem]) -> dict[str, float]:
+        return {
+            "total_kcal": round(sum(i.kcal for i in items), 1),
+            "total_protein_g": round(sum(i.protein_g for i in items), 1),
+            "total_carbs_g": round(sum(i.carbs_g for i in items), 1),
+            "total_fat_g": round(sum(i.fat_g for i in items), 1),
+            "total_fiber_g": round(sum(i.fiber_g for i in items), 1),
+        }
+
+    @staticmethod
+    def _row_to_meal_dict(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "logged_date": row["logged_date"],
+            "logged_at": row["logged_at"],
+            "meal_type": row["meal_type"],
+            "meal_name": row["meal_name"],
+            "items": json.loads(row["items_json"]),
+            "assumptions": json.loads(row["assumptions_json"]),
+            "notes": row["notes"],
+            "is_favorite": bool(row["is_favorite"]),
+            "interaction_id": row["interaction_id"],
+            "total_kcal": row["total_kcal"],
+            "total_protein_g": row["total_protein_g"],
+            "total_carbs_g": row["total_carbs_g"],
+            "total_fat_g": row["total_fat_g"],
+            "total_fiber_g": row["total_fiber_g"],
+        }
+
+    # --- Goals ---
+
+    def get_goals(self) -> UserGoals:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM user_goals WHERE id = 1").fetchone()
+            return UserGoals(
+                daily_kcal=row["daily_kcal"],
+                protein_g=row["protein_g"],
+                carbs_g=row["carbs_g"],
+                fat_g=row["fat_g"],
+                fiber_g=row["fiber_g"],
+            )
+
+    def update_goals(self, goals: UserGoals) -> UserGoals:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE user_goals
+                SET daily_kcal = ?, protein_g = ?, carbs_g = ?, fat_g = ?, fiber_g = ?
+                WHERE id = 1
+                """,
+                (
+                    goals.daily_kcal,
+                    goals.protein_g,
+                    goals.carbs_g,
+                    goals.fat_g,
+                    goals.fiber_g,
+                ),
+            )
+        return self.get_goals()
+
+    # --- Meals CRUD ---
+
+    def create_meal(self, meal: MealLog) -> dict[str, Any]:
+        totals = self._compute_totals(meal.items)
+        items_json = json.dumps([item.model_dump() for item in meal.items], ensure_ascii=False)
+        assumptions_json = json.dumps(meal.assumptions, ensure_ascii=False)
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO meal_logs (
+                    logged_date, logged_at, meal_type, meal_name,
+                    items_json, assumptions_json, notes, is_favorite, interaction_id,
+                    total_kcal, total_protein_g, total_carbs_g, total_fat_g, total_fiber_g
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    meal.logged_date.isoformat(),
+                    meal.logged_at.isoformat(),
+                    meal.meal_type,
+                    meal.meal_name,
+                    items_json,
+                    assumptions_json,
+                    meal.notes,
+                    1 if meal.is_favorite else 0,
+                    meal.interaction_id,
+                    totals["total_kcal"],
+                    totals["total_protein_g"],
+                    totals["total_carbs_g"],
+                    totals["total_fat_g"],
+                    totals["total_fiber_g"],
+                ),
+            )
+            meal_id = cur.lastrowid
+            row = conn.execute("SELECT * FROM meal_logs WHERE id = ?", (meal_id,)).fetchone()
+            return self._row_to_meal_dict(row)
+
+    def get_meal(self, meal_id: int) -> Optional[dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM meal_logs WHERE id = ?", (meal_id,)).fetchone()
+            return self._row_to_meal_dict(row) if row else None
+
+    def update_meal(
+        self,
+        meal_id: int,
+        *,
+        meal_name: str,
+        meal_type: MealType,
+        items: list[FoodItem],
+        assumptions: Optional[list[str]] = None,
+        notes: Optional[str] = None,
+        logged_date: Optional[date] = None,
+    ) -> Optional[dict[str, Any]]:
+        existing = self.get_meal(meal_id)
+        if not existing:
+            return None
+
+        totals = self._compute_totals(items)
+        items_json = json.dumps([item.model_dump() for item in items], ensure_ascii=False)
+        assumptions_json = json.dumps(
+            assumptions if assumptions is not None else existing["assumptions"],
+            ensure_ascii=False,
+        )
+        new_date = logged_date.isoformat() if logged_date else existing["logged_date"]
+
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE meal_logs
+                SET logged_date = ?, meal_type = ?, meal_name = ?,
+                    items_json = ?, assumptions_json = ?, notes = ?,
+                    total_kcal = ?, total_protein_g = ?, total_carbs_g = ?,
+                    total_fat_g = ?, total_fiber_g = ?
+                WHERE id = ?
+                """,
+                (
+                    new_date,
+                    meal_type,
+                    meal_name,
+                    items_json,
+                    assumptions_json,
+                    notes if notes is not None else existing["notes"],
+                    totals["total_kcal"],
+                    totals["total_protein_g"],
+                    totals["total_carbs_g"],
+                    totals["total_fat_g"],
+                    totals["total_fiber_g"],
+                    meal_id,
+                ),
+            )
+            row = conn.execute("SELECT * FROM meal_logs WHERE id = ?", (meal_id,)).fetchone()
+            return self._row_to_meal_dict(row)
+
+    def delete_meal(self, meal_id: int) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM meal_logs WHERE id = ?", (meal_id,))
+            return cur.rowcount > 0
+
+    def toggle_favorite(self, meal_id: int) -> Optional[dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT is_favorite FROM meal_logs WHERE id = ?", (meal_id,)).fetchone()
+            if not row:
+                return None
+            new_val = 0 if row["is_favorite"] else 1
+            conn.execute("UPDATE meal_logs SET is_favorite = ? WHERE id = ?", (new_val, meal_id))
+            updated = conn.execute("SELECT * FROM meal_logs WHERE id = ?", (meal_id,)).fetchone()
+            return self._row_to_meal_dict(updated)
+
+    def relog_meal(
+        self,
+        meal_id: int,
+        target_date: date,
+        meal_type: Optional[MealType] = None,
+    ) -> Optional[dict[str, Any]]:
+        existing = self.get_meal(meal_id)
+        if not existing:
+            return None
+
+        items = [FoodItem.model_validate(i) for i in existing["items"]]
+        new_meal = MealLog(
+            logged_date=target_date,
+            logged_at=datetime.now(),
+            meal_type=meal_type or existing["meal_type"],
+            meal_name=existing["meal_name"],
+            items=items,
+            assumptions=existing["assumptions"],
+            notes=existing["notes"],
+            is_favorite=False,
+            interaction_id=None,
+        )
+        return self.create_meal(new_meal)
+
+    # --- Queries & Summaries ---
+
+    def get_meals_by_date(self, target_date: date) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM meal_logs WHERE logged_date = ? ORDER BY logged_at ASC, id ASC",
+                (target_date.isoformat(),),
+            ).fetchall()
+            return [self._row_to_meal_dict(r) for r in rows]
+
+    def get_daily_summary(self, target_date: date) -> dict[str, Any]:
+        goals = self.get_goals()
+        meals = self.get_meals_by_date(target_date)
+        totals = {
+            "kcal": round(sum(m["total_kcal"] for m in meals), 1),
+            "protein_g": round(sum(m["total_protein_g"] for m in meals), 1),
+            "carbs_g": round(sum(m["total_carbs_g"] for m in meals), 1),
+            "fat_g": round(sum(m["total_fat_g"] for m in meals), 1),
+            "fiber_g": round(sum(m["total_fiber_g"] for m in meals), 1),
+        }
+        remaining = {
+            "kcal": round(goals.daily_kcal - totals["kcal"], 1),
+            "protein_g": round(goals.protein_g - totals["protein_g"], 1),
+            "carbs_g": round(goals.carbs_g - totals["carbs_g"], 1),
+            "fat_g": round(goals.fat_g - totals["fat_g"], 1),
+            "fiber_g": round(goals.fiber_g - totals["fiber_g"], 1),
+        }
+        return {
+            "date": target_date.isoformat(),
+            "goals": goals.model_dump(),
+            "totals": totals,
+            "remaining": remaining,
+            "meals": meals,
+        }
+
+    def get_favorites(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM meal_logs WHERE is_favorite = 1 ORDER BY id DESC"
+            ).fetchall()
+            return [self._row_to_meal_dict(r) for r in rows]
+
+    def get_recent_meals(self, limit: int = 15) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM meal_logs ORDER BY logged_at DESC, id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [self._row_to_meal_dict(r) for r in rows]
+
+    def get_weekly_stats(self, end_date: date, days: int = 7) -> dict[str, Any]:
+        goals = self.get_goals()
+        start_date = end_date - timedelta(days=days - 1)
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    logged_date,
+                    ROUND(SUM(total_kcal), 1) AS kcal,
+                    ROUND(SUM(total_protein_g), 1) AS protein_g,
+                    ROUND(SUM(total_carbs_g), 1) AS carbs_g,
+                    ROUND(SUM(total_fat_g), 1) AS fat_g,
+                    ROUND(SUM(total_fiber_g), 1) AS fiber_g,
+                    COUNT(*) AS meal_count
+                FROM meal_logs
+                WHERE logged_date BETWEEN ? AND ?
+                GROUP BY logged_date
+                ORDER BY logged_date ASC
+                """,
+                (start_date.isoformat(), end_date.isoformat()),
+            ).fetchall()
+
+        by_date = {r["logged_date"]: dict(r) for r in rows}
+        series = []
+        for offset in range(days):
+            d = (start_date + timedelta(days=offset)).isoformat()
+            entry = by_date.get(
+                d,
+                {
+                    "logged_date": d,
+                    "kcal": 0.0,
+                    "protein_g": 0.0,
+                    "carbs_g": 0.0,
+                    "fat_g": 0.0,
+                    "fiber_g": 0.0,
+                    "meal_count": 0,
+                },
+            )
+            series.append(entry)
+
+        logged_days = [s for s in series if s["meal_count"] > 0]
+        avg_kcal = (
+            round(sum(s["kcal"] for s in logged_days) / len(logged_days), 1)
+            if logged_days
+            else 0.0
+        )
+        return {
+            "start_date": start_date.isoformat(),
+            "end_date": end_date.isoformat(),
+            "goals": goals.model_dump(),
+            "average_kcal": avg_kcal,
+            "days": series,
+        }
