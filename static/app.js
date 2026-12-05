@@ -174,26 +174,27 @@
     el("kcalRemainingLabel").textContent = remaining.kcal < 0 ? "navíc kcal" : "zbývá kcal";
     el("kcalEaten").textContent = `${Math.round(totals.kcal)} kcal`;
     el("kcalGoal").textContent = `${Math.round(goals.daily_kcal)} kcal`;
-    el("fiberStat").textContent = `${totals.fiber_g.toFixed(1)} / ${Math.round(goals.fiber_g)} g`;
+    const pctDone = goals.daily_kcal > 0 ? Math.round((totals.kcal / goals.daily_kcal) * 100) : 0;
+    if (el("kcalPercent")) el("kcalPercent").textContent = `${pctDone} %`;
 
     updateMacroBar("protein", totals.protein_g, goals.protein_g);
     updateMacroBar("carbs", totals.carbs_g, goals.carbs_g);
     updateMacroBar("fat", totals.fat_g, goals.fat_g);
     updateMacroBar("sugar", totals.sugar_g || 0, goals.sugar_g || 50, true);
     updateMacroBar("satFat", totals.saturated_fat_g || 0, goals.saturated_fat_g || 20, true);
-
-    el("fiberPillText").textContent = `${(totals.fiber_g || 0).toFixed(1)} / ${Math.round(goals.fiber_g || 30)} g`;
-    const saltVal = Number(totals.salt_g || 0);
-    const saltGoal = Number(goals.salt_g || 5);
-    el("saltPillText").textContent = `${saltVal.toFixed(1)} / ${saltGoal.toFixed(1)} g`;
-    el("saltPillText").parentElement.classList.toggle("over-limit", saltVal > saltGoal);
+    updateMacroBar("fiber", totals.fiber_g || 0, goals.fiber_g || 30, false, 1);
+    updateMacroBar("salt", totals.salt_g || 0, goals.salt_g || 5, true, 1);
   }
 
-  function updateMacroBar(name, value, goal, isUpperLimit = false) {
+  function updateMacroBar(name, value, goal, isUpperLimit = false, decimals = 0) {
     const pct = goal > 0 ? Math.min((value / goal) * 100, 100) : 0;
     const textEl = el(`${name}Text`);
     const barEl = el(`${name}Bar`);
-    if (textEl) textEl.textContent = `${Math.round(value)} / ${Math.round(goal)} g`;
+    if (textEl) {
+      const valStr = decimals > 0 ? Number(value).toFixed(decimals) : Math.round(value);
+      const goalStr = decimals > 0 ? Number(goal).toFixed(decimals) : Math.round(goal);
+      textEl.textContent = `${valStr} / ${goalStr} g`;
+    }
     if (barEl) {
       barEl.style.width = `${pct}%`;
       if (isUpperLimit) barEl.classList.toggle("over-limit", value > goal);
@@ -947,12 +948,16 @@
 
   function applyDetailToggle() {
     document.body.classList.toggle("hide-details", !showDetailNutrients);
-    const cb = el("detailNutrientsToggle");
-    if (cb) cb.checked = showDetailNutrients;
+    const btn = el("detailNutrientsToggle");
+    if (btn) {
+      btn.textContent = showDetailNutrients
+        ? "Skrýt detailní živiny ▴"
+        : "Zobrazit cukry, nas. tuky, vlákninu a sůl ▾";
+    }
   }
 
-  el("detailNutrientsToggle")?.addEventListener("change", (e) => {
-    showDetailNutrients = e.target.checked;
+  el("detailNutrientsToggle")?.addEventListener("click", () => {
+    showDetailNutrients = !showDetailNutrients;
     localStorage.setItem("kalorie_show_details", String(showDetailNutrients));
     applyDetailToggle();
   });

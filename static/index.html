@@ -11,7 +11,7 @@
   <link rel="manifest" href="/static/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=3" />
 </head>
 <body>
   <div class="app-shell">
@@ -58,8 +58,8 @@
                 <strong id="kcalGoal">2200 kcal</strong>
               </div>
               <div class="stat-row">
-                <span class="muted">Vláknina</span>
-                <strong id="fiberStat">0 / 30 g</strong>
+                <span class="muted">Plnění</span>
+                <strong id="kcalPercent">0 %</strong>
               </div>
             </div>
           </div>
@@ -74,6 +74,7 @@
                 <div class="progress-fill protein" id="proteinBar"></div>
               </div>
             </div>
+
             <div class="macro-box">
               <div class="macro-head">
                 <span>Sacharidy</span>
@@ -84,7 +85,7 @@
               </div>
               <div class="sub-macro detail-only">
                 <div class="sub-macro-head">
-                  <span>↳ z toho cukry</span>
+                  <span>Cukry</span>
                   <span id="sugarText">0 / 50 g</span>
                 </div>
                 <div class="progress-track progress-track-sm">
@@ -92,6 +93,7 @@
                 </div>
               </div>
             </div>
+
             <div class="macro-box">
               <div class="macro-head">
                 <span>Tuky</span>
@@ -102,7 +104,7 @@
               </div>
               <div class="sub-macro detail-only">
                 <div class="sub-macro-head">
-                  <span>↳ z toho nasycené</span>
+                  <span>Nasycené</span>
                   <span id="satFatText">0 / 20 g</span>
                 </div>
                 <div class="progress-track progress-track-sm">
@@ -112,21 +114,31 @@
             </div>
           </div>
 
-          <div class="summary-details-footer">
-            <div class="micro-pills detail-only">
-              <div class="micro-pill">
-                <span class="muted">Vláknina</span>
-                <strong id="fiberPillText">0 / 30 g</strong>
+          <div class="micros-grid detail-only">
+            <div class="macro-box macro-box-compact">
+              <div class="macro-head">
+                <span>Vláknina</span>
+                <span id="fiberText">0 / 30 g</span>
               </div>
-              <div class="micro-pill">
-                <span class="muted">Sůl</span>
-                <strong id="saltPillText">0 / 5 g</strong>
+              <div class="progress-track progress-track-sm">
+                <div class="progress-fill fiber" id="fiberBar"></div>
               </div>
             </div>
-            <label class="detail-toggle-label">
-              <input type="checkbox" id="detailNutrientsToggle" checked />
-              <span>Detailní živiny (cukry, nas. tuky, sůl)</span>
-            </label>
+            <div class="macro-box macro-box-compact">
+              <div class="macro-head">
+                <span>Sůl</span>
+                <span id="saltText">0.0 / 5.0 g</span>
+              </div>
+              <div class="progress-track progress-track-sm">
+                <div class="progress-fill salt" id="saltBar"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="summary-toggle-row">
+            <button type="button" class="detail-toggle-btn" id="detailNutrientsToggle">
+              Skrýt detailní živiny ▴
+            </button>
           </div>
         </div>
 
@@ -386,6 +398,6 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=3"></script>
 </body>
 </html>
