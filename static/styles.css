@@ -743,6 +743,53 @@ select:focus {
   white-space: nowrap;
 }
 
+.photo-picker-wrap {
+  position: relative;
+}
+
+.photo-picker-wrap .btn {
+  width: 100%;
+}
+
+.photo-picker-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  min-width: 185px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 13px;
+  padding: 5px;
+  box-shadow: 0 12px 32px rgba(28, 25, 23, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 40;
+}
+
+.photo-menu-item {
+  width: 100%;
+  background: transparent;
+  border: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 9px 11px;
+  border-radius: 9px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.photo-menu-item:hover {
+  background: var(--surface-2);
+  color: var(--accent);
+}
+
 .btn {
   display: inline-flex;
   align-items: center;

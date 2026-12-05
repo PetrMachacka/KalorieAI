@@ -1306,9 +1306,15 @@
 
   function clearSelectedImage() {
     selectedImageFile = null;
-    el("mealImageInput").value = "";
+    if (el("mealImageInput")) el("mealImageInput").value = "";
+    if (el("mealCameraInput")) el("mealCameraInput").value = "";
     el("imagePreview").src = "";
     el("imagePreviewWrap").classList.add("hidden");
+  }
+
+  function closePhotoMenu() {
+    el("photoPickerMenu")?.classList.add("hidden");
+    el("photoPickerBtn")?.setAttribute("aria-expanded", "false");
   }
 
   // --- Meal List Actions ---
@@ -1814,10 +1820,31 @@
     }
   });
   el("mealImageInput").addEventListener("change", handleImageSelect);
+  el("mealCameraInput")?.addEventListener("change", handleImageSelect);
+  el("photoPickerBtn")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const menu = el("photoPickerMenu");
+    if (!menu) return;
+    const isOpening = menu.classList.contains("hidden");
+    menu.classList.toggle("hidden", !isOpening);
+    el("photoPickerBtn")?.setAttribute("aria-expanded", String(isOpening));
+  });
+  el("pickCameraBtn")?.addEventListener("click", () => {
+    closePhotoMenu();
+    el("mealCameraInput")?.click();
+  });
+  el("pickGalleryBtn")?.addEventListener("click", () => {
+    closePhotoMenu();
+    el("mealImageInput")?.click();
+  });
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest(".photo-picker-wrap")) closePhotoMenu();
+  });
   el("removeImageBtn").addEventListener("click", clearSelectedImage);
   el("openBarcodeBtn")?.addEventListener("click", openBarcodeModal);
   el("closeBarcodeBtn")?.addEventListener("click", closeBarcodeModal);
   el("fallbackLabelInput")?.addEventListener("change", handleFallbackLabelUpload);
+  el("fallbackLabelGalleryInput")?.addEventListener("change", handleFallbackLabelUpload);
   el("voiceInputBtn")?.addEventListener("click", toggleVoiceInput);
   document.querySelectorAll("[data-day-mode]").forEach((btn) => {
     btn.addEventListener("click", () => setDayMode(btn.dataset.dayMode));
