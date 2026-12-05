@@ -420,6 +420,7 @@ body.hide-details .detail-only {
 /* Forms & Buttons */
 textarea,
 input[type="text"],
+input[type="password"],
 input[type="number"],
 select {
   width: 100%;
@@ -430,6 +431,19 @@ select {
   padding: 10px 12px;
   font: inherit;
   font-size: 0.93rem;
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: #64748b;
+}
+
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus {
+  -webkit-text-fill-color: var(--text);
+  -webkit-box-shadow: 0 0 0px 1000px var(--surface-2) inset;
+  transition: background-color 5000s ease-in-out 0s;
 }
 
 textarea:focus,
@@ -1185,6 +1199,8 @@ select:focus {
 .auth-card {
   width: 100%;
   max-width: 390px;
+  padding: 24px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
 }
 
 .auth-tabs {
