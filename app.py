@@ -95,6 +95,8 @@ def _public_user(user: dict[str, Any]) -> dict[str, Any]:
         "api_key_source": source,
         "api_key_hint": mask_api_key(api_key) if source == "user" else ("server .env" if source == "server_fallback" else None),
         "accurate_model": safe_model,
+        "water_goal_ml": int(user.get("water_goal_ml") or 2500),
+        "supplements": user.get("supplements") or [],
     }
 
 
@@ -172,7 +174,20 @@ class ApiKeyUpdateRequest(BaseModel):
 
 
 class PreferencesUpdateRequest(BaseModel):
-    accurate_model: str = Field(default="gemini-3.6-flash")
+    accurate_model: Optional[str] = None
+    water_goal_ml: Optional[int] = Field(default=None, ge=500, le=10000)
+    supplements: Optional[list[str]] = None
+
+
+class HabitsUpdateRequest(BaseModel):
+    water_ml: Optional[int] = Field(default=None, ge=0, le=15000)
+    water_delta_ml: Optional[int] = Field(default=None, ge=-5000, le=5000)
+    toggle_supplement: Optional[str] = None
+    checked: Optional[list[str]] = None
+
+
+class WeightLogRequest(BaseModel):
+    weight_kg: float = Field(gt=20, lt=350)
 
 
 class RefineRequest(BaseModel):
@@ -292,9 +307,17 @@ def update_api_key(payload: ApiKeyUpdateRequest, user: dict[str, Any] = Depends(
 
 @app.put("/api/account/preferences")
 def update_preferences(payload: PreferencesUpdateRequest, user: dict[str, Any] = Depends(require_user)):
-    if payload.accurate_model not in ALLOWED_ACCURATE_MODELS:
-        raise HTTPException(status_code=400, detail="Nepodporovaný model.")
-    updated = db.set_user_accurate_model(user["id"], payload.accurate_model)
+    updated = user
+    if payload.accurate_model is not None:
+        if payload.accurate_model not in ALLOWED_ACCURATE_MODELS:
+            raise HTTPException(status_code=400, detail="Nepodporovaný model.")
+        updated = db.set_user_accurate_model(user["id"], payload.accurate_model)
+    if payload.water_goal_ml is not None or payload.supplements is not None:
+        updated = db.set_user_habit_config(
+            user["id"],
+            water_goal_ml=payload.water_goal_ml,
+            supplements=payload.supplements,
+        )
     return {"user": _public_user(updated)}
 
 
@@ -451,7 +474,51 @@ async def lookup_barcode(code: str, user: dict[str, Any] = Depends(require_user)
 
 @app.get("/api/day/{target_date}")
 def get_day(target_date: date, user: dict[str, Any] = Depends(require_user)):
-    return db.get_daily_summary(target_date, user_id=user["id"])
+    summary = db.get_daily_summary(target_date, user_id=user["id"])
+    summary["habits"] = db.get_daily_habits(target_date, user_id=user["id"])
+    return summary
+
+
+@app.put("/api/habits/{target_date}")
+def update_habits(
+    target_date: date,
+    payload: HabitsUpdateRequest,
+    user: dict[str, Any] = Depends(require_user),
+):
+    return db.update_daily_habits(
+        target_date,
+        user_id=user["id"],
+        water_ml=payload.water_ml,
+        water_delta_ml=payload.water_delta_ml,
+        toggle_supplement=payload.toggle_supplement,
+        checked=payload.checked,
+    )
+
+
+@app.get("/api/weight")
+def get_weight_history(
+    end_date: Optional[date] = None,
+    days: int = Query(default=30, ge=7, le=180),
+    user: dict[str, Any] = Depends(require_user),
+):
+    target = end_date or date.today()
+    return db.get_weight_history(target, days=days, user_id=user["id"])
+
+
+@app.put("/api/weight/{target_date}")
+def save_weight(
+    target_date: date,
+    payload: WeightLogRequest,
+    user: dict[str, Any] = Depends(require_user),
+):
+    return db.log_weight(target_date, payload.weight_kg, user_id=user["id"])
+
+
+@app.delete("/api/weight/{target_date}")
+def remove_weight(target_date: date, user: dict[str, Any] = Depends(require_user)):
+    if not db.delete_weight(target_date, user_id=user["id"]):
+        raise HTTPException(status_code=404, detail="Záznam váhy nenalezen.")
+    return {"deleted": True, "logged_date": target_date.isoformat()}
 
 
 @app.post("/api/meals", status_code=201)

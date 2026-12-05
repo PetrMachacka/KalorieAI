@@ -11,7 +11,7 @@
   <link rel="manifest" href="/static/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=15" />
+  <link rel="stylesheet" href="/static/styles.css?v=16" />
 </head>
 <body>
   <div class="app-shell">
@@ -140,6 +140,27 @@
               Skrýt detailní živiny ▴
             </button>
           </div>
+        </div>
+
+        <!-- Compact Water & Supplements Bar -->
+        <div class="card habits-card">
+          <div class="water-row">
+            <div class="water-info">
+              <div class="water-head">
+                <span>💧 Voda</span>
+                <strong id="waterText">0 / 2500 ml</strong>
+              </div>
+              <div class="progress-track progress-track-sm">
+                <div class="progress-fill water" id="waterBar"></div>
+              </div>
+            </div>
+            <div class="water-btns">
+              <button type="button" class="water-btn" data-water-delta="-250" title="Odebrat 250 ml">−250</button>
+              <button type="button" class="water-btn water-btn-add" data-water-delta="250">+250</button>
+              <button type="button" class="water-btn water-btn-add" data-water-delta="500">+500</button>
+            </div>
+          </div>
+          <div id="supplementsChips" class="supplements-chips"></div>
         </div>
 
         <!-- AI Quick Log Card -->
@@ -293,15 +314,47 @@
         </div>
       </section>
 
-      <!-- TAB 3: WEEKLY STATS -->
+      <!-- TAB 3: WEEKLY STATS & WEIGHT -->
       <section id="tab-stats" class="tab-panel">
         <div class="card">
           <div class="card-title-row">
-            <h2>Posledních 7 dní</h2>
+            <h2>Posledních 7 dní (kalorie)</h2>
             <span class="badge" id="weekAvgBadge">Průměr: 0 kcal</span>
           </div>
           <div id="weekChart" class="week-chart"></div>
           <div id="weekTable" class="week-table"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title-row">
+            <h2>Vývoj váhy (30 dní)</h2>
+            <span class="badge" id="weightDeltaBadge">—</span>
+          </div>
+
+          <form id="weightForm" class="weight-form">
+            <input type="number" id="weightInput" step="0.1" min="25" max="300" placeholder="Ranní váha v kg (např. 81.4)" required />
+            <button type="submit" class="btn btn-primary" id="saveWeightBtn">Zapsat váhu</button>
+          </form>
+
+          <div class="weight-stats-row">
+            <div class="weight-stat-pill">
+              <span class="muted">Poslední</span>
+              <strong id="weightLatestVal">—</strong>
+            </div>
+            <div class="weight-stat-pill">
+              <span class="muted">7d průměr</span>
+              <strong id="weightMa7Val">—</strong>
+            </div>
+          </div>
+
+          <div id="weightChartWrap" class="weight-chart-wrap">
+            <p class="muted small">Zatím nemáš žádný záznam váhy. Zapiš první ranní váhu výše.</p>
+          </div>
+          <div class="weight-legend hidden" id="weightLegend">
+            <span><i class="legend-dot daily"></i> Denní váha</span>
+            <span><i class="legend-dot ma7"></i> 7denní klouzavý průměr</span>
+          </div>
+          <div id="weightRecentList" class="week-table" style="margin-top: 10px;"></div>
         </div>
       </section>
 
@@ -338,6 +391,20 @@
               <option value="gemini-4-hydrogen">Gemini 4 Hydrogen</option>
             </select>
           </div>
+
+          <form id="habitsConfigForm" class="habits-config-form">
+            <div class="goals-grid" style="margin: 0;">
+              <label class="field">
+                <span>Cíl vody (ml)</span>
+                <input type="number" id="waterGoalInput" min="500" max="10000" step="100" value="2500" />
+              </label>
+              <label class="field" style="grid-column: span 2;">
+                <span>Suplementy v checklistu (oddělené čárkou)</span>
+                <input type="text" id="supplementsConfigInput" placeholder="Kreatin 5 g, Vitamín D, Omega-3, Hořčík" />
+              </label>
+            </div>
+            <button type="submit" class="btn btn-secondary btn-sm" style="margin-top: 8px;">Uložit vodu a suplementy</button>
+          </form>
         </div>
 
         <div class="card" id="installCard">
@@ -519,6 +586,6 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js?v=15"></script>
+  <script src="/static/app.js?v=16"></script>
 </body>
 </html>

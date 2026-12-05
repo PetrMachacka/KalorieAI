@@ -11,6 +11,8 @@ from typing import Any, Optional
 from .schemas import FoodItem, MealLog, MealType, UserGoals
 
 DEFAULT_DB_PATH = Path("data/calories.db")
+DEFAULT_SUPPLEMENTS = ["Kreatin 5 g", "Vitamín D", "Omega-3", "Hořčík"]
+DEFAULT_WATER_GOAL_ML = 2500
 
 
 class CalorieDB:
@@ -56,6 +58,21 @@ class CalorieDB:
                     fetched_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS daily_habits (
+                    user_id INTEGER NOT NULL,
+                    logged_date TEXT NOT NULL,
+                    water_ml INTEGER NOT NULL DEFAULT 0,
+                    checked_json TEXT NOT NULL DEFAULT '[]',
+                    PRIMARY KEY (user_id, logged_date)
+                );
+
+                CREATE TABLE IF NOT EXISTS weight_logs (
+                    user_id INTEGER NOT NULL,
+                    logged_date TEXT NOT NULL,
+                    weight_kg REAL NOT NULL,
+                    PRIMARY KEY (user_id, logged_date)
+                );
+
                 CREATE TABLE IF NOT EXISTS meal_logs (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     user_id INTEGER NOT NULL DEFAULT 1,
@@ -87,6 +104,8 @@ class CalorieDB:
                 {
                     "use_priority": "INTEGER NOT NULL DEFAULT 0",
                     "accurate_model": "TEXT NOT NULL DEFAULT 'gemini-3.6-flash'",
+                    "water_goal_ml": f"INTEGER NOT NULL DEFAULT {DEFAULT_WATER_GOAL_ML}",
+                    "supplements_json": f"TEXT NOT NULL DEFAULT '{json.dumps(DEFAULT_SUPPLEMENTS, ensure_ascii=False)}'",
                 },
             )
             self._ensure_columns(
@@ -199,6 +218,11 @@ class CalorieDB:
 
     @staticmethod
     def _row_to_user_dict(row: sqlite3.Row) -> dict[str, Any]:
+        raw_supps = row["supplements_json"]
+        try:
+            supplements = json.loads(raw_supps) if raw_supps else list(DEFAULT_SUPPLEMENTS)
+        except Exception:
+            supplements = list(DEFAULT_SUPPLEMENTS)
         return {
             "id": row["id"],
             "username": row["username"],
@@ -206,6 +230,8 @@ class CalorieDB:
             "gemini_api_key_enc": row["gemini_api_key_enc"],
             "use_priority": bool(row["use_priority"]),
             "accurate_model": row["accurate_model"] or "gemini-3.6-flash",
+            "water_goal_ml": int(row["water_goal_ml"] or DEFAULT_WATER_GOAL_ML),
+            "supplements": supplements,
             "created_at": row["created_at"],
         }
 
@@ -270,6 +296,171 @@ class CalorieDB:
             )
             row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
             return self._row_to_user_dict(row) if row else None
+
+    def set_user_habit_config(
+        self,
+        user_id: int,
+        *,
+        water_goal_ml: Optional[int] = None,
+        supplements: Optional[list[str]] = None,
+    ) -> Optional[dict[str, Any]]:
+        user = self.get_user_by_id(user_id)
+        if not user:
+            return None
+        new_water = max(500, min(10000, int(water_goal_ml))) if water_goal_ml is not None else user["water_goal_ml"]
+        new_supps = (
+            [s.strip() for s in supplements if s and s.strip()][:12]
+            if supplements is not None
+            else user["supplements"]
+        )
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE users SET water_goal_ml = ?, supplements_json = ? WHERE id = ?",
+                (new_water, json.dumps(new_supps, ensure_ascii=False), user_id),
+            )
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+            return self._row_to_user_dict(row) if row else None
+
+    # --- Daily habits (water & supplements) ---
+
+    def get_daily_habits(self, target_date: date, user_id: int = 1) -> dict[str, Any]:
+        user = self.get_user_by_id(user_id)
+        water_goal_ml = user["water_goal_ml"] if user else DEFAULT_WATER_GOAL_ML
+        supplements = user["supplements"] if user else list(DEFAULT_SUPPLEMENTS)
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT water_ml, checked_json FROM daily_habits WHERE user_id = ? AND logged_date = ?",
+                (user_id, target_date.isoformat()),
+            ).fetchone()
+            if not row:
+                return {
+                    "date": target_date.isoformat(),
+                    "water_ml": 0,
+                    "water_goal_ml": water_goal_ml,
+                    "supplements": supplements,
+                    "checked": [],
+                }
+            return {
+                "date": target_date.isoformat(),
+                "water_ml": int(row["water_ml"]),
+                "water_goal_ml": water_goal_ml,
+                "supplements": supplements,
+                "checked": json.loads(row["checked_json"]),
+            }
+
+    def update_daily_habits(
+        self,
+        target_date: date,
+        user_id: int = 1,
+        *,
+        water_ml: Optional[int] = None,
+        water_delta_ml: Optional[int] = None,
+        toggle_supplement: Optional[str] = None,
+        checked: Optional[list[str]] = None,
+    ) -> dict[str, Any]:
+        current = self.get_daily_habits(target_date, user_id=user_id)
+        new_water = current["water_ml"]
+        if water_ml is not None:
+            new_water = max(0, min(15000, int(water_ml)))
+        elif water_delta_ml is not None:
+            new_water = max(0, min(15000, new_water + int(water_delta_ml)))
+
+        new_checked = list(current["checked"])
+        if checked is not None:
+            new_checked = [s.strip() for s in checked if s and s.strip()]
+        elif toggle_supplement is not None:
+            name = toggle_supplement.strip()
+            if name in new_checked:
+                new_checked = [s for s in new_checked if s != name]
+            elif name:
+                new_checked.append(name)
+
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO daily_habits (user_id, logged_date, water_ml, checked_json)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(user_id, logged_date) DO UPDATE SET
+                    water_ml = excluded.water_ml,
+                    checked_json = excluded.checked_json
+                """,
+                (
+                    user_id,
+                    target_date.isoformat(),
+                    new_water,
+                    json.dumps(new_checked, ensure_ascii=False),
+                ),
+            )
+        return self.get_daily_habits(target_date, user_id=user_id)
+
+    # --- Weight tracking ---
+
+    def log_weight(self, target_date: date, weight_kg: float, user_id: int = 1) -> dict[str, Any]:
+        val = round(float(weight_kg), 1)
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO weight_logs (user_id, logged_date, weight_kg)
+                VALUES (?, ?, ?)
+                ON CONFLICT(user_id, logged_date) DO UPDATE SET
+                    weight_kg = excluded.weight_kg
+                """,
+                (user_id, target_date.isoformat(), val),
+            )
+        return {"logged_date": target_date.isoformat(), "weight_kg": val}
+
+    def delete_weight(self, target_date: date, user_id: int = 1) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM weight_logs WHERE user_id = ? AND logged_date = ?",
+                (user_id, target_date.isoformat()),
+            )
+            return cur.rowcount > 0
+
+    def get_weight_history(self, end_date: date, days: int = 30, user_id: int = 1) -> dict[str, Any]:
+        start_date = end_date - timedelta(days=days - 1)
+        # Fetch 6 extra days before start_date so 7-day moving average is accurate from day 1
+        fetch_start = start_date - timedelta(days=6)
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT logged_date, weight_kg
+                FROM weight_logs
+                WHERE user_id = ? AND logged_date BETWEEN ? AND ?
+                ORDER BY logged_date ASC
+                """,
+                (user_id, fetch_start.isoformat(), end_date.isoformat()),
+            ).fetchall()
+
+        all_entries = [(date.fromisoformat(r["logged_date"]), float(r["weight_kg"])) for r in rows]
+        visible: list[dict[str, Any]] = []
+        for idx, (d, w) in enumerate(all_entries):
+            if d < start_date:
+                continue
+            window_start = d - timedelta(days=6)
+            window_vals = [val for (wd, val) in all_entries[: idx + 1] if wd >= window_start]
+            ma7 = round(sum(window_vals) / len(window_vals), 2)
+            visible.append(
+                {
+                    "logged_date": d.isoformat(),
+                    "weight_kg": w,
+                    "ma7_kg": ma7,
+                }
+            )
+
+        latest = visible[-1] if visible else None
+        delta_kg = (
+            round(visible[-1]["weight_kg"] - visible[0]["weight_kg"], 1)
+            if len(visible) >= 2
+            else None
+        )
+        return {
+            "start_date": start_date.isoformat(),
+            "end_date": end_date.isoformat(),
+            "entries": visible,
+            "latest": latest,
+            "delta_kg": delta_kg,
+        }
 
     # --- Barcode cache ---
 

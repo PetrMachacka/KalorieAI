@@ -134,6 +134,12 @@
     if (el("accurateModelSelect")) {
       el("accurateModelSelect").value = currentUser.accurate_model || "gemini-3.6-flash";
     }
+    if (el("waterGoalInput")) {
+      el("waterGoalInput").value = currentUser.water_goal_ml || 2500;
+    }
+    if (el("supplementsConfigInput")) {
+      el("supplementsConfigInput").value = (currentUser.supplements || []).join(", ");
+    }
   }
 
   async function handleAuthSubmit(e) {
@@ -214,6 +220,28 @@
     }
   }
 
+  async function handleSaveHabitsConfig(e) {
+    e.preventDefault();
+    const waterGoal = Number(el("waterGoalInput").value) || 2500;
+    const supps = el("supplementsConfigInput")
+      .value.split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    try {
+      const res = await api("/api/account/preferences", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ water_goal_ml: waterGoal, supplements: supps }),
+      });
+      currentUser = res.user;
+      updateAccountUI();
+      showToast("Voda a suplementy uloženy ✓");
+      await loadDay();
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
   async function handleLogout() {
     try {
       await api("/api/auth/logout", { method: "POST" });
@@ -273,7 +301,10 @@
       b.classList.toggle("active", b.dataset.tab === tabName);
     });
     if (tabName === "favorites") loadFavoritesAndRecent();
-    if (tabName === "stats") loadWeeklyStats();
+    if (tabName === "stats") {
+      loadWeeklyStats();
+      loadWeightHistory();
+    }
     if (tabName === "goals") loadGoalsForm();
   }
 
@@ -283,7 +314,56 @@
     try {
       currentDayData = await api(`/api/day/${currentDate}`);
       renderSummary(currentDayData);
+      if (currentDayData.habits) renderHabits(currentDayData.habits);
       renderMealSlots(currentDayData.meals);
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  function renderHabits(habits) {
+    const waterMl = habits.water_ml || 0;
+    const goalMl = habits.water_goal_ml || 2500;
+    el("waterText").textContent = `${waterMl} / ${goalMl} ml`;
+    const pct = goalMl > 0 ? Math.min((waterMl / goalMl) * 100, 100) : 0;
+    el("waterBar").style.width = `${pct}%`;
+
+    const checkedSet = new Set(habits.checked || []);
+    const chipsEl = el("supplementsChips");
+    const list = habits.supplements || [];
+    if (!list.length) {
+      chipsEl.innerHTML = "";
+      return;
+    }
+    chipsEl.innerHTML = list
+      .map((name) => {
+        const isOn = checkedSet.has(name);
+        return `<button type="button" class="supp-chip ${isOn ? "checked" : ""}" data-toggle-supp="${escapeHtml(name)}">${isOn ? "✓" : "○"} ${escapeHtml(name)}</button>`;
+      })
+      .join("");
+  }
+
+  async function updateWaterDelta(deltaMl) {
+    try {
+      const habits = await api(`/api/habits/${currentDate}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ water_delta_ml: deltaMl }),
+      });
+      renderHabits(habits);
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  async function toggleSupplement(name) {
+    try {
+      const habits = await api(`/api/habits/${currentDate}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ toggle_supplement: name }),
+      });
+      renderHabits(habits);
     } catch (err) {
       showToast(err.message);
     }
@@ -1295,6 +1375,142 @@
     }
   }
 
+  // --- Weight Tracking & SVG Chart (with 7-day moving average) ---
+
+  async function loadWeightHistory() {
+    try {
+      const data = await api(`/api/weight?end_date=${currentDate}&days=30`);
+      renderWeightSection(data);
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  function renderWeightSection(data) {
+    const entries = data.entries || [];
+    el("weightLatestVal").textContent = data.latest ? `${data.latest.weight_kg.toFixed(1)} kg` : "—";
+    el("weightMa7Val").textContent = data.latest ? `${data.latest.ma7_kg.toFixed(1)} kg` : "—";
+    if (data.delta_kg !== null && data.delta_kg !== undefined) {
+      const sign = data.delta_kg > 0 ? "+" : "";
+      el("weightDeltaBadge").textContent = `${sign}${data.delta_kg.toFixed(1)} kg`;
+    } else {
+      el("weightDeltaBadge").textContent = "—";
+    }
+
+    const todayEntry = entries.find((e) => e.logged_date === currentDate);
+    if (todayEntry) el("weightInput").value = todayEntry.weight_kg.toFixed(1);
+
+    const wrap = el("weightChartWrap");
+    const legend = el("weightLegend");
+    const recentEl = el("weightRecentList");
+
+    if (entries.length === 0) {
+      wrap.innerHTML = `<p class="muted small">Zatím nemáš žádný záznam váhy. Zapiš první ranní váhu výše.</p>`;
+      legend.classList.add("hidden");
+      recentEl.innerHTML = "";
+      return;
+    }
+
+    legend.classList.remove("hidden");
+
+    // Build responsive SVG chart
+    const W = 540;
+    const H = 170;
+    const padL = 42;
+    const padR = 14;
+    const padT = 14;
+    const padB = 24;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    const allVals = entries.flatMap((e) => [e.weight_kg, e.ma7_kg]);
+    let minY = Math.min(...allVals);
+    let maxY = Math.max(...allVals);
+    if (maxY - minY < 1.0) {
+      minY -= 0.5;
+      maxY += 0.5;
+    } else {
+      const margin = (maxY - minY) * 0.15;
+      minY -= margin;
+      maxY += margin;
+    }
+
+    const xFor = (i) =>
+      entries.length === 1 ? padL + plotW / 2 : padL + (i / (entries.length - 1)) * plotW;
+    const yFor = (v) => padT + ((maxY - v) / (maxY - minY)) * plotH;
+
+    const dailyPoints = entries.map((e, i) => `${xFor(i).toFixed(1)},${yFor(e.weight_kg).toFixed(1)}`).join(" ");
+    const ma7Points = entries.map((e, i) => `${xFor(i).toFixed(1)},${yFor(e.ma7_kg).toFixed(1)}`).join(" ");
+
+    const midY = (minY + maxY) / 2;
+    const gridLines = [maxY, midY, minY]
+      .map((val) => {
+        const y = yFor(val).toFixed(1);
+        return `
+          <line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="rgba(148,163,184,0.16)" stroke-dasharray="3 3" />
+          <text x="${padL - 6}" y="${Number(y) + 4}" text-anchor="end" fill="#94a3b8" font-size="11">${val.toFixed(1)}</text>
+        `;
+      })
+      .join("");
+
+    const dots = entries
+      .map(
+        (e, i) =>
+          `<circle cx="${xFor(i).toFixed(1)}" cy="${yFor(e.weight_kg).toFixed(1)}" r="3.5" fill="#38bdf8"><title>${e.logged_date}: ${e.weight_kg} kg (7d průměr: ${e.ma7_kg} kg)</title></circle>`
+      )
+      .join("");
+
+    const firstLabel = entries[0].logged_date.slice(5);
+    const lastLabel = entries[entries.length - 1].logged_date.slice(5);
+
+    wrap.innerHTML = `
+      <svg class="weight-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+        ${gridLines}
+        ${entries.length > 1 ? `<polyline fill="none" stroke="rgba(56,189,248,0.45)" stroke-width="1.8" points="${dailyPoints}" />` : ""}
+        ${entries.length > 1 ? `<polyline fill="none" stroke="#10b981" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" points="${ma7Points}" />` : ""}
+        ${dots}
+        <text x="${padL}" y="${H - 5}" fill="#94a3b8" font-size="10">${firstLabel}</text>
+        <text x="${W - padR}" y="${H - 5}" text-anchor="end" fill="#94a3b8" font-size="10">${lastLabel}</text>
+      </svg>`;
+
+    recentEl.innerHTML = [...entries]
+      .reverse()
+      .slice(0, 6)
+      .map(
+        (e) => `
+        <div class="week-table-row">
+          <span>${prettyDate(e.logged_date)} (${e.logged_date})</span>
+          <span>
+            <strong>${e.weight_kg.toFixed(1)} kg</strong>
+            <span class="muted"> · 7d: ${e.ma7_kg.toFixed(1)} kg</span>
+            <button type="button" class="icon-btn" style="display:inline-grid;width:24px;height:24px;font-size:0.8rem;" data-del-weight="${e.logged_date}" title="Smazat">✕</button>
+          </span>
+        </div>`
+      )
+      .join("");
+  }
+
+  async function handleWeightSubmit(e) {
+    e.preventDefault();
+    const val = parseFloat(el("weightInput").value);
+    if (!val || val < 25 || val > 300) return;
+    const btn = el("saveWeightBtn");
+    btn.disabled = true;
+    try {
+      await api(`/api/weight/${currentDate}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ weight_kg: val }),
+      });
+      showToast(`Váha ${val.toFixed(1)} kg uložena ✓`);
+      await loadWeightHistory();
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   // --- Goals & TDEE Calculator ---
 
   async function loadGoalsForm() {
@@ -1543,7 +1759,29 @@
   el("authForm")?.addEventListener("submit", handleAuthSubmit);
   el("apiKeyForm")?.addEventListener("submit", handleSaveApiKey);
   el("accurateModelSelect")?.addEventListener("change", handleAccurateModelChange);
+  el("habitsConfigForm")?.addEventListener("submit", handleSaveHabitsConfig);
   el("logoutBtn")?.addEventListener("click", handleLogout);
+  el("weightForm")?.addEventListener("submit", handleWeightSubmit);
+  el("weightRecentList")?.addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-del-weight]");
+    if (!btn) return;
+    const d = btn.dataset.delWeight;
+    try {
+      await api(`/api/weight/${d}`, { method: "DELETE" });
+      showToast("Záznam váhy smazán");
+      await loadWeightHistory();
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+  document.querySelectorAll("[data-water-delta]").forEach((btn) => {
+    btn.addEventListener("click", () => updateWaterDelta(Number(btn.dataset.waterDelta)));
+  });
+  el("supplementsChips")?.addEventListener("click", (e) => {
+    const chip = e.target.closest("[data-toggle-supp]");
+    if (!chip) return;
+    toggleSupplement(chip.dataset.toggleSupp);
+  });
   el("installAppBtn")?.addEventListener("click", handleInstallClick);
   updateInstallUI();
   el("goToApiKeyBtn")?.addEventListener("click", () => {
