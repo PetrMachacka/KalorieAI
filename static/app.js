@@ -20,6 +20,9 @@
   let selectedImageFile = null;
   let selectedMode = "accurate";
   let showDetailNutrients = localStorage.getItem("kalorie_show_details") !== "false";
+  let currentUser = null;
+  let authMode = "login"; // 'login' | 'register'
+  let inviteRequired = false;
 
   // --- DOM refs ---
   const el = (id) => document.getElementById(id);
@@ -84,38 +87,141 @@
     }
   }
 
+  function setAuthMode(mode) {
+    authMode = mode === "register" ? "register" : "login";
+    document.querySelectorAll(".auth-tab").forEach((t) => {
+      t.classList.toggle("active", t.dataset.authMode === authMode);
+    });
+    const isReg = authMode === "register";
+    el("authRegisterExtras")?.classList.toggle("hidden", !isReg);
+    el("authInviteInput")?.classList.toggle("hidden", !isReg || !inviteRequired);
+    el("authPasswordInput").autocomplete = isReg ? "new-password" : "current-password";
+    el("authSubmitBtn").textContent = isReg ? "Vytvořit účet" : "Přihlásit se";
+    el("authSubtitle").textContent = isReg
+      ? "Vytvoř si účet. Tvůj deník i Gemini API klíč budou oddělené od ostatních."
+      : "Přihlas se do svého kalorického deníku.";
+    el("authError")?.classList.add("hidden");
+  }
+
   function showAuthOverlay() {
     el("authOverlay")?.classList.remove("hidden");
-    el("authPasswordInput")?.focus();
+    el("authUsernameInput")?.focus();
   }
 
   function hideAuthOverlay() {
     el("authOverlay")?.classList.add("hidden");
     if (el("authPasswordInput")) el("authPasswordInput").value = "";
+    if (el("authApiKeyInput")) el("authApiKeyInput").value = "";
+    if (el("authInviteInput")) el("authInviteInput").value = "";
     el("authError")?.classList.add("hidden");
+  }
+
+  function updateAccountUI() {
+    if (!currentUser) return;
+    if (el("accountUsername")) el("accountUsername").textContent = currentUser.username;
+    const badge = el("accountKeyBadge");
+    if (badge) {
+      if (currentUser.has_api_key) {
+        badge.textContent = `Klíč OK (${currentUser.api_key_hint || "nastaven"})`;
+      } else {
+        badge.textContent = "Klíč nenastaven";
+      }
+    }
+    el("missingKeyBanner")?.classList.toggle("hidden", Boolean(currentUser.has_api_key));
   }
 
   async function handleAuthSubmit(e) {
     e.preventDefault();
-    const pwd = el("authPasswordInput").value;
+    const username = el("authUsernameInput").value.trim();
+    const password = el("authPasswordInput").value;
     const errEl = el("authError");
     errEl.classList.add("hidden");
     const btn = el("authSubmitBtn");
     btn.disabled = true;
+
     try {
-      await api("/api/auth/login", {
+      const endpoint = authMode === "register" ? "/api/auth/register" : "/api/auth/login";
+      const body =
+        authMode === "register"
+          ? {
+              username,
+              password,
+              gemini_api_key: el("authApiKeyInput").value.trim() || null,
+              invite_code: el("authInviteInput").value.trim() || null,
+            }
+          : { username, password };
+
+      const res = await api(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ password: pwd }),
+        body: JSON.stringify(body),
       });
+      currentUser = res.user;
+      updateAccountUI();
       hideAuthOverlay();
-      showToast("Přihlášeno ✓");
+      showToast(authMode === "register" ? `Vítej, ${currentUser.username}! ✓` : `Přihlášen jako ${currentUser.username} ✓`);
       await loadDay();
     } catch (err) {
       errEl.textContent = err.message;
       errEl.classList.remove("hidden");
     } finally {
       btn.disabled = false;
+    }
+  }
+
+  async function handleSaveApiKey(e) {
+    e.preventDefault();
+    const keyVal = el("accountApiKeyInput").value.trim();
+    const btn = el("saveApiKeyBtn");
+    btn.disabled = true;
+    try {
+      const res = await api("/api/account/api-key", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ gemini_api_key: keyVal }),
+      });
+      currentUser = res.user;
+      el("accountApiKeyInput").value = "";
+      updateAccountUI();
+      showToast(keyVal ? "Gemini API klíč uložen ✓" : "Vlastní API klíč odebrán");
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function handleLogout() {
+    try {
+      await api("/api/auth/logout", { method: "POST" });
+    } catch {
+      // ignore
+    }
+    currentUser = null;
+    currentDayData = null;
+    closeReviewPanel();
+    setAuthMode("login");
+    showAuthOverlay();
+    showToast("Odhlášeno");
+  }
+
+  async function bootstrapAuth() {
+    el("datePicker").value = currentDate;
+    el("dateDisplay").textContent = prettyDate(currentDate);
+    try {
+      const status = await api("/api/auth/status");
+      inviteRequired = Boolean(status.invite_required);
+      if (status.authenticated && status.user) {
+        currentUser = status.user;
+        updateAccountUI();
+        hideAuthOverlay();
+        await loadDay();
+      } else {
+        setAuthMode(status.has_users ? "login" : "register");
+        showAuthOverlay();
+      }
+    } catch {
+      showAuthOverlay();
     }
   }
 
@@ -945,6 +1051,15 @@
   el("goalsForm").addEventListener("submit", handleSaveGoals);
   el("calcTdeeBtn").addEventListener("click", calculateTdee);
   el("authForm")?.addEventListener("submit", handleAuthSubmit);
+  el("apiKeyForm")?.addEventListener("submit", handleSaveApiKey);
+  el("logoutBtn")?.addEventListener("click", handleLogout);
+  el("goToApiKeyBtn")?.addEventListener("click", () => {
+    switchTab("goals");
+    el("accountApiKeyInput")?.focus();
+  });
+  document.querySelectorAll(".auth-tab").forEach((tab) => {
+    tab.addEventListener("click", () => setAuthMode(tab.dataset.authMode));
+  });
 
   function applyDetailToggle() {
     document.body.classList.toggle("hide-details", !showDetailNutrients);
@@ -970,6 +1085,6 @@
     });
   }
 
-  // Initial load
-  setDate(currentDate);
+  // Initial auth check + load
+  bootstrapAuth();
 })();

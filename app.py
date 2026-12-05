@@ -1,4 +1,4 @@
-"""FastAPI backend for the Gemini Calorie Tracker web app (PWA)."""
+"""FastAPI backend for the multi-user BYOK Gemini Calorie Tracker web app (PWA)."""
 
 from __future__ import annotations
 
@@ -6,21 +6,32 @@ import hashlib
 import hmac
 import logging
 import os
+import sqlite3
 import time
 from datetime import date, datetime
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from calorie_tracker import CalorieDB, FoodItem, MealAnalyzer, MealLog, UserGoals
 from calorie_tracker.schemas import MealType
+from calorie_tracker.security import (
+    SESSION_TTL_SECONDS,
+    create_session_token,
+    decrypt_api_key,
+    encrypt_api_key,
+    hash_password,
+    mask_api_key,
+    verify_password,
+    verify_session_token,
+)
 
 load_dotenv(override=True)
 logger = logging.getLogger("uvicorn.error")
@@ -28,7 +39,7 @@ logger = logging.getLogger("uvicorn.error")
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 
-app = FastAPI(title="Kalorie AI", version="0.2.0")
+app = FastAPI(title="Kalorie AI", version="0.3.0")
 db = CalorieDB(os.getenv("CALORIE_DB_PATH", str(BASE_DIR / "data" / "calories.db")))
 
 # CORS (ready for future Capacitor / iOS / Android native clients)
@@ -44,58 +55,115 @@ if _cors_raw:
     )
 
 SESSION_COOKIE_NAME = "kalorie_session"
+_analyzer_cache: dict[str, MealAnalyzer] = {}
 
 
-def _get_app_password() -> str:
-    return os.getenv("APP_PASSWORD", "").strip()
+def _get_invite_code() -> str:
+    return os.getenv("INVITE_CODE", "").strip()
 
 
-def _make_auth_token(password: str) -> str:
-    secret = os.getenv("APP_SECRET", password).encode("utf-8")
-    return hmac.new(secret, f"kalorie-ai:{password}".encode("utf-8"), hashlib.sha256).hexdigest()
+def _get_env_gemini_key() -> Optional[str]:
+    key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not key or key == "your_api_key_here":
+        return None
+    return key
 
 
-def _is_authenticated(request: Request) -> bool:
-    password = _get_app_password()
-    if not password:
-        return True
-    expected = _make_auth_token(password)
-    cookie_token = request.cookies.get(SESSION_COOKIE_NAME, "")
-    if cookie_token and hmac.compare_digest(cookie_token, expected):
-        return True
+def _resolve_user_api_key(user: dict[str, Any]) -> tuple[Optional[str], str]:
+    """Return (api_key, source) where source is 'user', 'server_fallback', or 'none'."""
+    own_key = decrypt_api_key(user.get("gemini_api_key_enc"))
+    if own_key:
+        return own_key, "user"
+    # Convenience fallback only for the very first/admin user if GEMINI_API_KEY is configured on server
+    if user["id"] == 1:
+        env_key = _get_env_gemini_key()
+        if env_key:
+            return env_key, "server_fallback"
+    return None, "none"
+
+
+def _public_user(user: dict[str, Any]) -> dict[str, Any]:
+    api_key, source = _resolve_user_api_key(user)
+    return {
+        "id": user["id"],
+        "username": user["username"],
+        "has_api_key": bool(api_key),
+        "api_key_source": source,
+        "api_key_hint": mask_api_key(api_key) if source == "user" else ("server .env" if source == "server_fallback" else None),
+    }
+
+
+def _get_analyzer_for_user(user: dict[str, Any]) -> MealAnalyzer:
+    api_key, _ = _resolve_user_api_key(user)
+    if not api_key:
+        raise HTTPException(
+            status_code=400,
+            detail="Nemáš nastavený vlastní Gemini API klíč. Přidej si ho v záložce Profil.",
+        )
+    key_hash = hashlib.sha256(api_key.encode("utf-8")).hexdigest()
+    analyzer = _analyzer_cache.get(key_hash)
+    if analyzer is None:
+        if len(_analyzer_cache) > 64:
+            _analyzer_cache.clear()
+        analyzer = MealAnalyzer(api_key=api_key)
+        _analyzer_cache[key_hash] = analyzer
+    return analyzer
+
+
+def _extract_token(request: Request) -> Optional[str]:
     auth_header = request.headers.get("authorization", "")
     if auth_header.lower().startswith("bearer "):
-        bearer = auth_header[7:].strip()
-        if bearer and hmac.compare_digest(bearer, expected):
-            return True
-    return False
+        token = auth_header[7:].strip()
+        if token:
+            return token
+    cookie_token = request.cookies.get(SESSION_COOKIE_NAME)
+    return cookie_token or None
 
 
-@app.middleware("http")
-async def auth_middleware(request: Request, call_next):
-    path = request.url.path
-    if path.startswith("/api/") and not path.startswith("/api/auth/") and path != "/api/health":
-        if not _is_authenticated(request):
-            return JSONResponse(status_code=401, content={"detail": "Vyžadováno přihlášení."})
-    return await call_next(request)
-
-_analyzer: Optional[MealAnalyzer] = None
+def _get_optional_user(request: Request) -> Optional[dict[str, Any]]:
+    token = _extract_token(request)
+    user_id = verify_session_token(token)
+    if not user_id:
+        return None
+    return db.get_user_by_id(user_id)
 
 
-def get_analyzer() -> MealAnalyzer:
-    global _analyzer
-    if _analyzer is None:
-        api_key = os.getenv("GEMINI_API_KEY", "").strip()
-        if not api_key or api_key == "your_api_key_here":
-            raise HTTPException(
-                status_code=503,
-                detail="GEMINI_API_KEY není nastavený v souboru .env.",
-            )
-        _analyzer = MealAnalyzer()
-    return _analyzer
+def require_user(request: Request) -> dict[str, Any]:
+    user = _get_optional_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="Vyžadováno přihlášení.")
+    return user
+
+
+def _set_session_cookie(response: Response, request: Request, token: str) -> None:
+    is_https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=is_https,
+        max_age=SESSION_TTL_SECONDS,
+    )
 
 
 # --- Request models ---
+
+
+class RegisterRequest(BaseModel):
+    username: str = Field(min_length=2, max_length=40)
+    password: str = Field(min_length=6, max_length=128)
+    invite_code: Optional[str] = None
+    gemini_api_key: Optional[str] = None
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=40)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class ApiKeyUpdateRequest(BaseModel):
+    gemini_api_key: str = Field(default="")
 
 
 class RefineRequest(BaseModel):
@@ -129,51 +197,88 @@ class RelogMealRequest(BaseModel):
     meal_type: Optional[MealType] = None
 
 
-class LoginRequest(BaseModel):
-    password: str = Field(min_length=1)
-
-
 # --- Health & Auth endpoints ---
 
 
 @app.get("/api/health")
 def health_check():
-    return {"status": "ok", "auth_required": bool(_get_app_password())}
+    return {"status": "ok", "multi_user": True, "users": db.count_users()}
 
 
 @app.get("/api/auth/status")
 def auth_status(request: Request):
+    user = _get_optional_user(request)
     return {
-        "auth_required": bool(_get_app_password()),
-        "authenticated": _is_authenticated(request),
+        "authenticated": bool(user),
+        "user": _public_user(user) if user else None,
+        "invite_required": bool(_get_invite_code()),
+        "has_users": db.count_users() > 0,
+    }
+
+
+@app.post("/api/auth/register", status_code=201)
+def register(payload: RegisterRequest, request: Request, response: Response):
+    username = payload.username.strip()
+    if len(username) < 2:
+        raise HTTPException(status_code=400, detail="Uživatelské jméno musí mít alespoň 2 znaky.")
+
+    invite_required = _get_invite_code()
+    if invite_required:
+        provided = (payload.invite_code or "").strip()
+        if not provided or not hmac.compare_digest(
+            provided.encode("utf-8"), invite_required.encode("utf-8")
+        ):
+            raise HTTPException(status_code=403, detail="Neplatný kód pozvánky.")
+
+    enc_key = None
+    if payload.gemini_api_key and payload.gemini_api_key.strip():
+        enc_key = encrypt_api_key(payload.gemini_api_key.strip())
+
+    try:
+        user = db.create_user(
+            username=username,
+            password_hash=hash_password(payload.password),
+            gemini_api_key_enc=enc_key,
+        )
+    except sqlite3.IntegrityError as exc:
+        raise HTTPException(status_code=409, detail="Toto uživatelské jméno už existuje.") from exc
+
+    token = create_session_token(user["id"])
+    _set_session_cookie(response, request, token)
+    return {
+        "authenticated": True,
+        "token": token,
+        "user": _public_user(user),
     }
 
 
 @app.post("/api/auth/login")
 def login(payload: LoginRequest, request: Request, response: Response):
-    password = _get_app_password()
-    if not password:
-        return {"authenticated": True, "token": None}
-    if not hmac.compare_digest(payload.password.strip(), password):
-        raise HTTPException(status_code=401, detail="Nesprávné heslo.")
+    user = db.get_user_by_username(payload.username)
+    if not user or not verify_password(payload.password, user["password_hash"]):
+        raise HTTPException(status_code=401, detail="Nesprávné uživatelské jméno nebo heslo.")
 
-    token = _make_auth_token(password)
-    is_https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
-    response.set_cookie(
-        key=SESSION_COOKIE_NAME,
-        value=token,
-        httponly=True,
-        samesite="lax",
-        secure=is_https,
-        max_age=60 * 60 * 24 * 30,  # 30 days
-    )
-    return {"authenticated": True, "token": token}
+    token = create_session_token(user["id"])
+    _set_session_cookie(response, request, token)
+    return {
+        "authenticated": True,
+        "token": token,
+        "user": _public_user(user),
+    }
 
 
 @app.post("/api/auth/logout")
 def logout(response: Response):
     response.delete_cookie(SESSION_COOKIE_NAME)
     return {"authenticated": False}
+
+
+@app.put("/api/account/api-key")
+def update_api_key(payload: ApiKeyUpdateRequest, user: dict[str, Any] = Depends(require_user)):
+    clean_key = payload.gemini_api_key.strip()
+    enc_key = encrypt_api_key(clean_key) if clean_key else None
+    updated = db.set_user_api_key(user["id"], enc_key)
+    return {"user": _public_user(updated)}
 
 
 # --- AI Analysis endpoints ---
@@ -184,6 +289,7 @@ async def analyze_meal(
     text: Optional[str] = Form(default=None),
     image: Optional[UploadFile] = File(default=None),
     mode: str = Form(default="accurate"),
+    user: dict[str, Any] = Depends(require_user),
 ):
     clean_text = text.strip() if text else None
     image_bytes: Optional[bytes] = None
@@ -203,11 +309,12 @@ async def analyze_meal(
             detail="Zadejte popis jídla, nahrajte fotku, nebo obojí.",
         )
 
-    analyzer = get_analyzer()
+    analyzer = _get_analyzer_for_user(user)
     model_name, thinking_level = analyzer.resolve_model_config(selected_mode)
     t0 = time.monotonic()
     logger.info(
-        "Analyzing meal (mode=%s, text=%s, image_bytes=%s, model=%s, thinking=%s)",
+        "Analyzing meal (user=%s, mode=%s, text=%s, image_bytes=%s, model=%s, thinking=%s)",
+        user["username"],
         selected_mode,
         bool(clean_text),
         len(image_bytes) if image_bytes else 0,
@@ -245,8 +352,8 @@ async def analyze_meal(
 
 
 @app.post("/api/refine")
-async def refine_meal(payload: RefineRequest):
-    analyzer = get_analyzer()
+async def refine_meal(payload: RefineRequest, user: dict[str, Any] = Depends(require_user)):
+    analyzer = _get_analyzer_for_user(user)
     selected_mode = "fast" if payload.mode == "fast" else "accurate"
     t0 = time.monotonic()
     try:
@@ -282,12 +389,12 @@ async def refine_meal(payload: RefineRequest):
 
 
 @app.get("/api/day/{target_date}")
-def get_day(target_date: date):
-    return db.get_daily_summary(target_date)
+def get_day(target_date: date, user: dict[str, Any] = Depends(require_user)):
+    return db.get_daily_summary(target_date, user_id=user["id"])
 
 
 @app.post("/api/meals", status_code=201)
-def create_meal(payload: CreateMealRequest):
+def create_meal(payload: CreateMealRequest, user: dict[str, Any] = Depends(require_user)):
     meal = MealLog(
         logged_date=payload.logged_date,
         logged_at=datetime.now(),
@@ -299,13 +406,14 @@ def create_meal(payload: CreateMealRequest):
         is_favorite=payload.is_favorite,
         interaction_id=payload.interaction_id,
     )
-    return db.create_meal(meal)
+    return db.create_meal(meal, user_id=user["id"])
 
 
 @app.put("/api/meals/{meal_id}")
-def update_meal(meal_id: int, payload: UpdateMealRequest):
+def update_meal(meal_id: int, payload: UpdateMealRequest, user: dict[str, Any] = Depends(require_user)):
     updated = db.update_meal(
         meal_id,
+        user_id=user["id"],
         meal_name=payload.meal_name,
         meal_type=payload.meal_type,
         items=payload.items,
@@ -319,55 +427,55 @@ def update_meal(meal_id: int, payload: UpdateMealRequest):
 
 
 @app.delete("/api/meals/{meal_id}")
-def delete_meal(meal_id: int):
-    if not db.delete_meal(meal_id):
+def delete_meal(meal_id: int, user: dict[str, Any] = Depends(require_user)):
+    if not db.delete_meal(meal_id, user_id=user["id"]):
         raise HTTPException(status_code=404, detail="Jídlo nebylo nalezeno.")
     return {"deleted": True, "id": meal_id}
 
 
 @app.post("/api/meals/{meal_id}/favorite")
-def toggle_favorite(meal_id: int):
-    updated = db.toggle_favorite(meal_id)
+def toggle_favorite(meal_id: int, user: dict[str, Any] = Depends(require_user)):
+    updated = db.toggle_favorite(meal_id, user_id=user["id"])
     if not updated:
         raise HTTPException(status_code=404, detail="Jídlo nebylo nalezeno.")
     return updated
 
 
 @app.post("/api/meals/{meal_id}/relog", status_code=201)
-def relog_meal(meal_id: int, payload: RelogMealRequest):
-    created = db.relog_meal(meal_id, payload.target_date, payload.meal_type)
+def relog_meal(meal_id: int, payload: RelogMealRequest, user: dict[str, Any] = Depends(require_user)):
+    created = db.relog_meal(meal_id, payload.target_date, payload.meal_type, user_id=user["id"])
     if not created:
         raise HTTPException(status_code=404, detail="Původní jídlo nebylo nalezeno.")
     return created
 
 
 @app.get("/api/favorites")
-def list_favorites():
-    return {"items": db.get_favorites()}
+def list_favorites(user: dict[str, Any] = Depends(require_user)):
+    return {"items": db.get_favorites(user_id=user["id"])}
 
 
 @app.get("/api/recent")
-def list_recent(limit: int = Query(default=15, ge=1, le=50)):
-    return {"items": db.get_recent_meals(limit=limit)}
+def list_recent(limit: int = Query(default=15, ge=1, le=50), user: dict[str, Any] = Depends(require_user)):
+    return {"items": db.get_recent_meals(limit=limit, user_id=user["id"])}
 
 
 # --- Goals & Weekly Stats endpoints ---
 
 
 @app.get("/api/goals")
-def get_goals():
-    return db.get_goals().model_dump()
+def get_goals(user: dict[str, Any] = Depends(require_user)):
+    return db.get_goals(user_id=user["id"]).model_dump()
 
 
 @app.put("/api/goals")
-def update_goals(goals: UserGoals):
-    return db.update_goals(goals).model_dump()
+def update_goals(goals: UserGoals, user: dict[str, Any] = Depends(require_user)):
+    return db.update_goals(goals, user_id=user["id"]).model_dump()
 
 
 @app.get("/api/stats/week")
-def get_week_stats(end_date: Optional[date] = None):
+def get_week_stats(end_date: Optional[date] = None, user: dict[str, Any] = Depends(require_user)):
     target = end_date or date.today()
-    return db.get_weekly_stats(target, days=7)
+    return db.get_weekly_stats(target, days=7, user_id=user["id"])
 
 
 # --- Static PWA frontend ---
@@ -393,4 +501,4 @@ def serve_index():
     index_file = STATIC_DIR / "index.html"
     if not index_file.is_file():
         raise HTTPException(status_code=404, detail="Frontend ještě není připraven.")
-    return FileResponse(index_file)
+    return FileResponse(index_file, headers={"Cache-Control": "no-cache"})

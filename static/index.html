@@ -11,7 +11,7 @@
   <link rel="manifest" href="/static/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=3" />
+  <link rel="stylesheet" href="/static/styles.css?v=4" />
 </head>
 <body>
   <div class="app-shell">
@@ -155,6 +155,10 @@
               </button>
             </div>
           </div>
+          <div id="missingKeyBanner" class="missing-key-banner hidden">
+            <span>Pro AI analýzu si nejdřív nastav svůj Gemini API klíč.</span>
+            <button type="button" class="btn btn-secondary btn-sm" id="goToApiKeyBtn">Nastavit klíč →</button>
+          </div>
           <form id="analyzeForm" class="analyze-form">
             <textarea
               id="mealTextInput"
@@ -267,8 +271,27 @@
         </div>
       </section>
 
-      <!-- TAB 4: GOALS & TDEE CALCULATOR -->
+      <!-- TAB 4: PROFILE, API KEY & GOALS -->
       <section id="tab-goals" class="tab-panel">
+        <div class="card">
+          <div class="card-title-row">
+            <h2>Účet & Gemini API klíč</h2>
+            <button type="button" class="btn btn-secondary btn-sm" id="logoutBtn">Odhlásit se</button>
+          </div>
+          <div class="account-meta">
+            <span>Přihlášen jako: <strong id="accountUsername">—</strong></span>
+            <span class="badge" id="accountKeyBadge">Klíč nenastaven</span>
+          </div>
+          <p class="muted small" style="margin: 8px 0 10px;">
+            Každý účet používá vlastní bezplatný Gemini API klíč (v DB je uložen šifrovaně).
+            Získáš ho na <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" class="accent-link">Google AI Studio ↗</a>.
+          </p>
+          <form id="apiKeyForm" class="refine-wrap" style="margin-bottom: 0;">
+            <input type="password" id="accountApiKeyInput" placeholder="Vlož nový Gemini API klíč (AIza...)" autocomplete="off" />
+            <button type="submit" class="btn btn-primary" id="saveApiKeyBtn">Uložit klíč</button>
+          </form>
+        </div>
+
         <div class="card">
           <h2>Denní cíle</h2>
           <form id="goalsForm" class="goals-form">
@@ -374,23 +397,38 @@
         <small>Přehled</small>
       </button>
       <button class="nav-item" data-tab="goals">
-        <span>🎯</span>
-        <small>Cíle</small>
+        <span>👤</span>
+        <small>Profil</small>
       </button>
     </nav>
   </div>
 
   <div id="authOverlay" class="auth-overlay hidden">
     <div class="card auth-card">
-      <div class="brand" style="margin-bottom: 12px;">
+      <div class="brand" style="margin-bottom: 14px;">
         <span class="brand-dot"></span>
         <h1>Kalorie AI</h1>
       </div>
-      <p class="muted small" style="margin-bottom: 12px;">
-        Zadej heslo pro přístup do deníku.
+
+      <div class="auth-tabs" role="tablist">
+        <button type="button" class="auth-tab active" data-auth-mode="login">Přihlásit se</button>
+        <button type="button" class="auth-tab" data-auth-mode="register">Registrovat se</button>
+      </div>
+
+      <p id="authSubtitle" class="muted small" style="margin: 10px 0 12px;">
+        Přihlas se do svého kalorického deníku.
       </p>
+
       <form id="authForm" class="analyze-form">
-        <input type="password" id="authPasswordInput" placeholder="Heslo / PIN" autocomplete="current-password" required />
+        <input type="text" id="authUsernameInput" placeholder="Uživatelské jméno" autocomplete="username" required />
+        <input type="password" id="authPasswordInput" placeholder="Heslo (min. 6 znaků)" autocomplete="current-password" required />
+        <div id="authRegisterExtras" class="analyze-form hidden">
+          <input type="password" id="authApiKeyInput" placeholder="Tvůj Gemini API klíč (volitelné — lze doplnit v Profilu)" autocomplete="off" />
+          <input type="text" id="authInviteInput" class="hidden" placeholder="Kód pozvánky" autocomplete="off" />
+          <p class="muted small">
+            Bezplatný klíč získáš na <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" class="accent-link">Google AI Studio ↗</a>.
+          </p>
+        </div>
         <button type="submit" class="btn btn-primary" id="authSubmitBtn">Přihlásit se</button>
       </form>
       <div id="authError" class="alert alert-error hidden"></div>
@@ -398,6 +436,6 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js?v=3"></script>
+  <script src="/static/app.js?v=4"></script>
 </body>
 </html>

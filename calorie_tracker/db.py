@@ -1,4 +1,4 @@
-"""SQLite storage layer for meal logs, favorites, daily summaries, and user goals."""
+"""SQLite storage layer for multi-user accounts, meal logs, favorites, daily summaries, and goals."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ DEFAULT_DB_PATH = Path("data/calories.db")
 
 
 class CalorieDB:
-    """Lightweight SQLite persistence for the calorie tracker."""
+    """Lightweight multi-user SQLite persistence for the calorie tracker."""
 
     def __init__(self, db_path: str | Path = DEFAULT_DB_PATH) -> None:
         self.db_path = Path(db_path)
@@ -27,8 +27,12 @@ class CalorieDB:
         return conn
 
     @staticmethod
-    def _ensure_columns(conn: sqlite3.Connection, table: str, columns: dict[str, str]) -> None:
-        existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+        return {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+
+    @classmethod
+    def _ensure_columns(cls, conn: sqlite3.Connection, table: str, columns: dict[str, str]) -> None:
+        existing = cls._table_columns(conn, table)
         for col_name, col_def in columns.items():
             if col_name not in existing:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}")
@@ -37,23 +41,17 @@ class CalorieDB:
         with self._connect() as conn:
             conn.executescript(
                 """
-                CREATE TABLE IF NOT EXISTS user_goals (
-                    id INTEGER PRIMARY KEY CHECK (id = 1),
-                    daily_kcal REAL NOT NULL DEFAULT 2200,
-                    protein_g REAL NOT NULL DEFAULT 140,
-                    carbs_g REAL NOT NULL DEFAULT 240,
-                    sugar_g REAL NOT NULL DEFAULT 50,
-                    fat_g REAL NOT NULL DEFAULT 70,
-                    saturated_fat_g REAL NOT NULL DEFAULT 20,
-                    fiber_g REAL NOT NULL DEFAULT 30,
-                    salt_g REAL NOT NULL DEFAULT 5
+                CREATE TABLE IF NOT EXISTS users (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    password_hash TEXT NOT NULL,
+                    gemini_api_key_enc TEXT,
+                    created_at TEXT NOT NULL
                 );
-
-                INSERT OR IGNORE INTO user_goals (id, daily_kcal, protein_g, carbs_g, fat_g, fiber_g)
-                VALUES (1, 2200, 140, 240, 70, 30);
 
                 CREATE TABLE IF NOT EXISTS meal_logs (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL DEFAULT 1,
                     logged_date TEXT NOT NULL,
                     logged_at TEXT NOT NULL,
                     meal_type TEXT NOT NULL,
@@ -72,30 +70,80 @@ class CalorieDB:
                     total_fiber_g REAL NOT NULL,
                     total_salt_g REAL NOT NULL DEFAULT 0
                 );
-
-                CREATE INDEX IF NOT EXISTS idx_meal_logs_date ON meal_logs (logged_date);
-                CREATE INDEX IF NOT EXISTS idx_meal_logs_fav ON meal_logs (is_favorite);
                 """
             )
-            # Safe additive migrations for databases created before detailed nutrients were added
-            self._ensure_columns(
-                conn,
-                "user_goals",
-                {
-                    "sugar_g": "REAL NOT NULL DEFAULT 50",
-                    "saturated_fat_g": "REAL NOT NULL DEFAULT 20",
-                    "salt_g": "REAL NOT NULL DEFAULT 5",
-                },
-            )
+
+            # Safe additive migrations for meal_logs
             self._ensure_columns(
                 conn,
                 "meal_logs",
                 {
+                    "user_id": "INTEGER NOT NULL DEFAULT 1",
                     "total_sugar_g": "REAL NOT NULL DEFAULT 0",
                     "total_saturated_fat_g": "REAL NOT NULL DEFAULT 0",
                     "total_salt_g": "REAL NOT NULL DEFAULT 0",
                 },
             )
+            conn.executescript(
+                """
+                CREATE INDEX IF NOT EXISTS idx_meal_logs_user_date ON meal_logs (user_id, logged_date);
+                CREATE INDEX IF NOT EXISTS idx_meal_logs_user_fav ON meal_logs (user_id, is_favorite);
+                """
+            )
+
+            # Migrate user_goals from legacy single-row (id=1) schema to multi-user (user_id PK)
+            goals_cols = self._table_columns(conn, "user_goals")
+            if not goals_cols:
+                conn.execute(
+                    """
+                    CREATE TABLE user_goals (
+                        user_id INTEGER PRIMARY KEY,
+                        daily_kcal REAL NOT NULL DEFAULT 2200,
+                        protein_g REAL NOT NULL DEFAULT 140,
+                        carbs_g REAL NOT NULL DEFAULT 240,
+                        sugar_g REAL NOT NULL DEFAULT 50,
+                        fat_g REAL NOT NULL DEFAULT 70,
+                        saturated_fat_g REAL NOT NULL DEFAULT 20,
+                        fiber_g REAL NOT NULL DEFAULT 30,
+                        salt_g REAL NOT NULL DEFAULT 5
+                    )
+                    """
+                )
+            elif "user_id" not in goals_cols:
+                # Legacy table exists with `id` PK — migrate cleanly preserving user 1's goals
+                self._ensure_columns(
+                    conn,
+                    "user_goals",
+                    {
+                        "sugar_g": "REAL NOT NULL DEFAULT 50",
+                        "saturated_fat_g": "REAL NOT NULL DEFAULT 20",
+                        "salt_g": "REAL NOT NULL DEFAULT 5",
+                    },
+                )
+                conn.executescript(
+                    """
+                    CREATE TABLE user_goals_new (
+                        user_id INTEGER PRIMARY KEY,
+                        daily_kcal REAL NOT NULL DEFAULT 2200,
+                        protein_g REAL NOT NULL DEFAULT 140,
+                        carbs_g REAL NOT NULL DEFAULT 240,
+                        sugar_g REAL NOT NULL DEFAULT 50,
+                        fat_g REAL NOT NULL DEFAULT 70,
+                        saturated_fat_g REAL NOT NULL DEFAULT 20,
+                        fiber_g REAL NOT NULL DEFAULT 30,
+                        salt_g REAL NOT NULL DEFAULT 5
+                    );
+                    INSERT INTO user_goals_new (
+                        user_id, daily_kcal, protein_g, carbs_g, sugar_g,
+                        fat_g, saturated_fat_g, fiber_g, salt_g
+                    )
+                    SELECT id, daily_kcal, protein_g, carbs_g, sugar_g,
+                           fat_g, saturated_fat_g, fiber_g, salt_g
+                    FROM user_goals;
+                    DROP TABLE user_goals;
+                    ALTER TABLE user_goals_new RENAME TO user_goals;
+                    """
+                )
 
     @staticmethod
     def _compute_totals(items: list[FoodItem]) -> dict[str, float]:
@@ -114,6 +162,7 @@ class CalorieDB:
     def _row_to_meal_dict(row: sqlite3.Row) -> dict[str, Any]:
         return {
             "id": row["id"],
+            "user_id": row["user_id"],
             "logged_date": row["logged_date"],
             "logged_at": row["logged_at"],
             "meal_type": row["meal_type"],
@@ -133,11 +182,75 @@ class CalorieDB:
             "total_salt_g": row["total_salt_g"],
         }
 
+    @staticmethod
+    def _row_to_user_dict(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "username": row["username"],
+            "password_hash": row["password_hash"],
+            "gemini_api_key_enc": row["gemini_api_key_enc"],
+            "created_at": row["created_at"],
+        }
+
+    # --- Users ---
+
+    def count_users(self) -> int:
+        with self._connect() as conn:
+            row = conn.execute("SELECT COUNT(*) AS cnt FROM users").fetchone()
+            return int(row["cnt"])
+
+    def create_user(
+        self,
+        username: str,
+        password_hash: str,
+        gemini_api_key_enc: Optional[str] = None,
+    ) -> dict[str, Any]:
+        clean_username = username.strip()
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO users (username, password_hash, gemini_api_key_enc, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (clean_username, password_hash, gemini_api_key_enc, datetime.now().isoformat()),
+            )
+            user_id = cur.lastrowid
+            # Ensure default goals row exists (preserves migrated goals for user_id=1)
+            conn.execute(
+                "INSERT OR IGNORE INTO user_goals (user_id) VALUES (?)",
+                (user_id,),
+            )
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+            return self._row_to_user_dict(row)
+
+    def get_user_by_username(self, username: str) -> Optional[dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM users WHERE username = ? COLLATE NOCASE",
+                (username.strip(),),
+            ).fetchone()
+            return self._row_to_user_dict(row) if row else None
+
+    def get_user_by_id(self, user_id: int) -> Optional[dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+            return self._row_to_user_dict(row) if row else None
+
+    def set_user_api_key(self, user_id: int, gemini_api_key_enc: Optional[str]) -> Optional[dict[str, Any]]:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE users SET gemini_api_key_enc = ? WHERE id = ?",
+                (gemini_api_key_enc, user_id),
+            )
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+            return self._row_to_user_dict(row) if row else None
+
     # --- Goals ---
 
-    def get_goals(self) -> UserGoals:
+    def get_goals(self, user_id: int = 1) -> UserGoals:
         with self._connect() as conn:
-            row = conn.execute("SELECT * FROM user_goals WHERE id = 1").fetchone()
+            conn.execute("INSERT OR IGNORE INTO user_goals (user_id) VALUES (?)", (user_id,))
+            row = conn.execute("SELECT * FROM user_goals WHERE user_id = ?", (user_id,)).fetchone()
             return UserGoals(
                 daily_kcal=row["daily_kcal"],
                 protein_g=row["protein_g"],
@@ -149,14 +262,15 @@ class CalorieDB:
                 salt_g=row["salt_g"],
             )
 
-    def update_goals(self, goals: UserGoals) -> UserGoals:
+    def update_goals(self, goals: UserGoals, user_id: int = 1) -> UserGoals:
         with self._connect() as conn:
+            conn.execute("INSERT OR IGNORE INTO user_goals (user_id) VALUES (?)", (user_id,))
             conn.execute(
                 """
                 UPDATE user_goals
                 SET daily_kcal = ?, protein_g = ?, carbs_g = ?, sugar_g = ?,
                     fat_g = ?, saturated_fat_g = ?, fiber_g = ?, salt_g = ?
-                WHERE id = 1
+                WHERE user_id = ?
                 """,
                 (
                     goals.daily_kcal,
@@ -167,13 +281,14 @@ class CalorieDB:
                     goals.saturated_fat_g,
                     goals.fiber_g,
                     goals.salt_g,
+                    user_id,
                 ),
             )
-        return self.get_goals()
+        return self.get_goals(user_id=user_id)
 
     # --- Meals CRUD ---
 
-    def create_meal(self, meal: MealLog) -> dict[str, Any]:
+    def create_meal(self, meal: MealLog, user_id: int = 1) -> dict[str, Any]:
         totals = self._compute_totals(meal.items)
         items_json = json.dumps([item.model_dump() for item in meal.items], ensure_ascii=False)
         assumptions_json = json.dumps(meal.assumptions, ensure_ascii=False)
@@ -181,14 +296,15 @@ class CalorieDB:
             cur = conn.execute(
                 """
                 INSERT INTO meal_logs (
-                    logged_date, logged_at, meal_type, meal_name,
+                    user_id, logged_date, logged_at, meal_type, meal_name,
                     items_json, assumptions_json, notes, is_favorite, interaction_id,
                     total_kcal, total_protein_g, total_carbs_g, total_sugar_g,
                     total_fat_g, total_saturated_fat_g, total_fiber_g, total_salt_g
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
+                    user_id,
                     meal.logged_date.isoformat(),
                     meal.logged_at.isoformat(),
                     meal.meal_type,
@@ -209,18 +325,25 @@ class CalorieDB:
                 ),
             )
             meal_id = cur.lastrowid
-            row = conn.execute("SELECT * FROM meal_logs WHERE id = ?", (meal_id,)).fetchone()
+            row = conn.execute(
+                "SELECT * FROM meal_logs WHERE id = ? AND user_id = ?",
+                (meal_id, user_id),
+            ).fetchone()
             return self._row_to_meal_dict(row)
 
-    def get_meal(self, meal_id: int) -> Optional[dict[str, Any]]:
+    def get_meal(self, meal_id: int, user_id: int = 1) -> Optional[dict[str, Any]]:
         with self._connect() as conn:
-            row = conn.execute("SELECT * FROM meal_logs WHERE id = ?", (meal_id,)).fetchone()
+            row = conn.execute(
+                "SELECT * FROM meal_logs WHERE id = ? AND user_id = ?",
+                (meal_id, user_id),
+            ).fetchone()
             return self._row_to_meal_dict(row) if row else None
 
     def update_meal(
         self,
         meal_id: int,
         *,
+        user_id: int = 1,
         meal_name: str,
         meal_type: MealType,
         items: list[FoodItem],
@@ -228,7 +351,7 @@ class CalorieDB:
         notes: Optional[str] = None,
         logged_date: Optional[date] = None,
     ) -> Optional[dict[str, Any]]:
-        existing = self.get_meal(meal_id)
+        existing = self.get_meal(meal_id, user_id=user_id)
         if not existing:
             return None
 
@@ -248,7 +371,7 @@ class CalorieDB:
                     items_json = ?, assumptions_json = ?, notes = ?,
                     total_kcal = ?, total_protein_g = ?, total_carbs_g = ?, total_sugar_g = ?,
                     total_fat_g = ?, total_saturated_fat_g = ?, total_fiber_g = ?, total_salt_g = ?
-                WHERE id = ?
+                WHERE id = ? AND user_id = ?
                 """,
                 (
                     new_date,
@@ -266,24 +389,40 @@ class CalorieDB:
                     totals["total_fiber_g"],
                     totals["total_salt_g"],
                     meal_id,
+                    user_id,
                 ),
             )
-            row = conn.execute("SELECT * FROM meal_logs WHERE id = ?", (meal_id,)).fetchone()
+            row = conn.execute(
+                "SELECT * FROM meal_logs WHERE id = ? AND user_id = ?",
+                (meal_id, user_id),
+            ).fetchone()
             return self._row_to_meal_dict(row)
 
-    def delete_meal(self, meal_id: int) -> bool:
+    def delete_meal(self, meal_id: int, user_id: int = 1) -> bool:
         with self._connect() as conn:
-            cur = conn.execute("DELETE FROM meal_logs WHERE id = ?", (meal_id,))
+            cur = conn.execute(
+                "DELETE FROM meal_logs WHERE id = ? AND user_id = ?",
+                (meal_id, user_id),
+            )
             return cur.rowcount > 0
 
-    def toggle_favorite(self, meal_id: int) -> Optional[dict[str, Any]]:
+    def toggle_favorite(self, meal_id: int, user_id: int = 1) -> Optional[dict[str, Any]]:
         with self._connect() as conn:
-            row = conn.execute("SELECT is_favorite FROM meal_logs WHERE id = ?", (meal_id,)).fetchone()
+            row = conn.execute(
+                "SELECT is_favorite FROM meal_logs WHERE id = ? AND user_id = ?",
+                (meal_id, user_id),
+            ).fetchone()
             if not row:
                 return None
             new_val = 0 if row["is_favorite"] else 1
-            conn.execute("UPDATE meal_logs SET is_favorite = ? WHERE id = ?", (new_val, meal_id))
-            updated = conn.execute("SELECT * FROM meal_logs WHERE id = ?", (meal_id,)).fetchone()
+            conn.execute(
+                "UPDATE meal_logs SET is_favorite = ? WHERE id = ? AND user_id = ?",
+                (new_val, meal_id, user_id),
+            )
+            updated = conn.execute(
+                "SELECT * FROM meal_logs WHERE id = ? AND user_id = ?",
+                (meal_id, user_id),
+            ).fetchone()
             return self._row_to_meal_dict(updated)
 
     def relog_meal(
@@ -291,8 +430,9 @@ class CalorieDB:
         meal_id: int,
         target_date: date,
         meal_type: Optional[MealType] = None,
+        user_id: int = 1,
     ) -> Optional[dict[str, Any]]:
-        existing = self.get_meal(meal_id)
+        existing = self.get_meal(meal_id, user_id=user_id)
         if not existing:
             return None
 
@@ -308,21 +448,21 @@ class CalorieDB:
             is_favorite=False,
             interaction_id=None,
         )
-        return self.create_meal(new_meal)
+        return self.create_meal(new_meal, user_id=user_id)
 
     # --- Queries & Summaries ---
 
-    def get_meals_by_date(self, target_date: date) -> list[dict[str, Any]]:
+    def get_meals_by_date(self, target_date: date, user_id: int = 1) -> list[dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM meal_logs WHERE logged_date = ? ORDER BY logged_at ASC, id ASC",
-                (target_date.isoformat(),),
+                "SELECT * FROM meal_logs WHERE user_id = ? AND logged_date = ? ORDER BY logged_at ASC, id ASC",
+                (user_id, target_date.isoformat()),
             ).fetchall()
             return [self._row_to_meal_dict(r) for r in rows]
 
-    def get_daily_summary(self, target_date: date) -> dict[str, Any]:
-        goals = self.get_goals()
-        meals = self.get_meals_by_date(target_date)
+    def get_daily_summary(self, target_date: date, user_id: int = 1) -> dict[str, Any]:
+        goals = self.get_goals(user_id=user_id)
+        meals = self.get_meals_by_date(target_date, user_id=user_id)
         totals = {
             "kcal": round(sum(m["total_kcal"] for m in meals), 1),
             "protein_g": round(sum(m["total_protein_g"] for m in meals), 1),
@@ -351,23 +491,24 @@ class CalorieDB:
             "meals": meals,
         }
 
-    def get_favorites(self) -> list[dict[str, Any]]:
+    def get_favorites(self, user_id: int = 1) -> list[dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM meal_logs WHERE is_favorite = 1 ORDER BY id DESC"
+                "SELECT * FROM meal_logs WHERE user_id = ? AND is_favorite = 1 ORDER BY id DESC",
+                (user_id,),
             ).fetchall()
             return [self._row_to_meal_dict(r) for r in rows]
 
-    def get_recent_meals(self, limit: int = 15) -> list[dict[str, Any]]:
+    def get_recent_meals(self, limit: int = 15, user_id: int = 1) -> list[dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM meal_logs ORDER BY logged_at DESC, id DESC LIMIT ?",
-                (limit,),
+                "SELECT * FROM meal_logs WHERE user_id = ? ORDER BY logged_at DESC, id DESC LIMIT ?",
+                (user_id, limit),
             ).fetchall()
             return [self._row_to_meal_dict(r) for r in rows]
 
-    def get_weekly_stats(self, end_date: date, days: int = 7) -> dict[str, Any]:
-        goals = self.get_goals()
+    def get_weekly_stats(self, end_date: date, days: int = 7, user_id: int = 1) -> dict[str, Any]:
+        goals = self.get_goals(user_id=user_id)
         start_date = end_date - timedelta(days=days - 1)
         with self._connect() as conn:
             rows = conn.execute(
@@ -384,11 +525,11 @@ class CalorieDB:
                     ROUND(SUM(total_salt_g), 2) AS salt_g,
                     COUNT(*) AS meal_count
                 FROM meal_logs
-                WHERE logged_date BETWEEN ? AND ?
+                WHERE user_id = ? AND logged_date BETWEEN ? AND ?
                 GROUP BY logged_date
                 ORDER BY logged_date ASC
                 """,
-                (start_date.isoformat(), end_date.isoformat()),
+                (user_id, start_date.isoformat(), end_date.isoformat()),
             ).fetchall()
 
         by_date = {r["logged_date"]: dict(r) for r in rows}
