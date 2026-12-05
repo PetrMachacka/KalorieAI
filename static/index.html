@@ -11,7 +11,7 @@
   <link rel="manifest" href="/static/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=6" />
+  <link rel="stylesheet" href="/static/styles.css?v=7" />
 </head>
 <body>
   <div class="app-shell">
@@ -300,6 +300,19 @@
           </form>
         </div>
 
+        <div class="card" id="installCard">
+          <div class="card-title-row">
+            <h2>Aplikace v telefonu</h2>
+            <span class="badge hidden" id="installedBadge">Nainstalováno ✓</span>
+          </div>
+          <p class="muted small" id="installHelpText" style="margin-bottom: 10px;">
+            Nainstaluj si Kalorie AI na plochu telefonu (Android i iOS) pro rychlé spouštění na celou obrazovku.
+          </p>
+          <button type="button" class="btn btn-primary" id="installAppBtn">
+            📲 Nainstalovat aplikaci
+          </button>
+        </div>
+
         <div class="card">
           <h2>Denní cíle</h2>
           <form id="goalsForm" class="goals-form">
@@ -466,6 +479,6 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js?v=6"></script>
+  <script src="/static/app.js?v=7"></script>
 </body>
 </html>

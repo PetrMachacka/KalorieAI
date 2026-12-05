@@ -23,6 +23,7 @@
   let currentUser = null;
   let authMode = "login"; // 'login' | 'register'
   let inviteRequired = false;
+  let deferredInstallPrompt = null;
 
   // --- DOM refs ---
   const el = (id) => document.getElementById(id);
@@ -1217,6 +1218,76 @@
     showToast(`Spočítáno: ${targetKcal} kcal — klikni na Uložit cíle`);
   }
 
+  // --- PWA Install Button (Profile tab) ---
+
+  function isStandalonePwa() {
+    return (
+      window.matchMedia("(display-mode: standalone)").matches ||
+      window.navigator.standalone === true
+    );
+  }
+
+  function updateInstallUI() {
+    const btn = el("installAppBtn");
+    const badge = el("installedBadge");
+    const help = el("installHelpText");
+    if (!btn || !help) return;
+
+    if (isStandalonePwa()) {
+      badge?.classList.remove("hidden");
+      btn.classList.add("hidden");
+      help.textContent = "Aplikace běží nainstalovaná na ploše telefonu.";
+      return;
+    }
+
+    badge?.classList.add("hidden");
+    btn.classList.remove("hidden");
+
+    const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent);
+    if (deferredInstallPrompt) {
+      btn.textContent = "📲 Nainstalovat aplikaci";
+      help.textContent = "Klikni na tlačítko níže pro okamžitou instalaci aplikace na plochu.";
+    } else if (isIos) {
+      btn.textContent = "📲 Jak nainstalovat na iPhone";
+      help.textContent = "V Safari klepni na tlačítko Sdílet (čtvereček se šipkou nahoru) a vyber „Přidat na plochu“.";
+    } else {
+      btn.textContent = "📲 Nainstalovat / Přidat na plochu";
+      help.textContent = "Pokud se dialog neotevře přímo, použij v prohlížeči menu ⋮ → „Nainstalovat aplikaci“ nebo „Přidat na plochu“.";
+    }
+  }
+
+  async function handleInstallClick() {
+    if (deferredInstallPrompt) {
+      deferredInstallPrompt.prompt();
+      const choice = await deferredInstallPrompt.userChoice.catch(() => null);
+      deferredInstallPrompt = null;
+      if (choice?.outcome === "accepted") {
+        showToast("Instalace spuštěna 📲");
+      }
+      updateInstallUI();
+      return;
+    }
+
+    const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent);
+    if (isIos) {
+      showToast("V Safari: Sdílet ⬆ → Přidat na plochu");
+    } else {
+      showToast("V menu prohlížeče ⋮ vyber „Nainstalovat aplikaci“ nebo „Přidat na plochu“");
+    }
+  }
+
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    updateInstallUI();
+  });
+
+  window.addEventListener("appinstalled", () => {
+    deferredInstallPrompt = null;
+    updateInstallUI();
+    showToast("Kalorie AI nainstalována ✓");
+  });
+
   // --- Wire Events ---
 
   el("prevDayBtn").addEventListener("click", () => setDate(shiftDate(currentDate, -1)));
@@ -1320,6 +1391,8 @@
   el("authForm")?.addEventListener("submit", handleAuthSubmit);
   el("apiKeyForm")?.addEventListener("submit", handleSaveApiKey);
   el("logoutBtn")?.addEventListener("click", handleLogout);
+  el("installAppBtn")?.addEventListener("click", handleInstallClick);
+  updateInstallUI();
   el("goToApiKeyBtn")?.addEventListener("click", () => {
     switchTab("goals");
     el("accountApiKeyInput")?.focus();
