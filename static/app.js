@@ -13,6 +13,25 @@
   const SLOT_LABELS = Object.fromEntries(MEAL_SLOTS.map((s) => [s.key, s.label]));
   const RING_CIRCUMFERENCE = 2 * Math.PI * 50; // r=50
 
+  let themeChoice = localStorage.getItem("kalorie_theme") || "light";
+
+  function applyTheme(choice) {
+    themeChoice = ["light", "dark", "auto"].includes(choice) ? choice : "light";
+    localStorage.setItem("kalorie_theme", themeChoice);
+    const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+    const effective = themeChoice === "auto" ? (prefersDark ? "dark" : "light") : themeChoice;
+    document.documentElement.dataset.theme = effective;
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.content = effective === "dark" ? "#141210" : "#f5f1e8";
+    document.querySelectorAll("[data-theme-choice]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.themeChoice === themeChoice);
+    });
+  }
+
+  window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+    if (themeChoice === "auto") applyTheme("auto");
+  });
+
   // --- App State ---
   let currentDate = formatLocalDate(new Date());
   let currentDayData = null;
@@ -1885,6 +1904,10 @@
   el("accurateModelSelect")?.addEventListener("change", handleAccurateModelChange);
   el("habitsConfigForm")?.addEventListener("submit", handleSaveHabitsConfig);
   el("logoutBtn")?.addEventListener("click", handleLogout);
+  document.querySelectorAll("[data-theme-choice]").forEach((btn) => {
+    btn.addEventListener("click", () => applyTheme(btn.dataset.themeChoice));
+  });
+  applyTheme(themeChoice);
   el("weightForm")?.addEventListener("submit", handleWeightSubmit);
   el("weightRecentList")?.addEventListener("click", async (e) => {
     const btn = e.target.closest("[data-del-weight]");

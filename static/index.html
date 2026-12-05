@@ -10,11 +10,11 @@
   <title>Kalorie AI — Chytrý kalorický deník</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="manifest" href="/static/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=19" />
+  <link rel="stylesheet" href="/static/styles.css?v=20" />
 </head>
 <body>
   <div class="app-shell">
@@ -400,6 +400,18 @@
 
           <div class="priority-setting-row">
             <div class="priority-setting-text">
+              <div class="priority-setting-title">Vzhled aplikace</div>
+              <p class="muted small">Přepínej mezi teplým světlým a tmavým režimem.</p>
+            </div>
+            <div class="mode-toggle" id="themeToggle" role="group" aria-label="Motiv vzhledu">
+              <button type="button" class="mode-btn active" data-theme-choice="light">Světlý</button>
+              <button type="button" class="mode-btn" data-theme-choice="dark">Tmavý</button>
+              <button type="button" class="mode-btn" data-theme-choice="auto">Auto</button>
+            </div>
+          </div>
+
+          <div class="priority-setting-row">
+            <div class="priority-setting-text">
               <div class="priority-setting-title">🎯 Model pro režim „Přesný“</div>
               <p class="muted small">
                 <strong>Gemini 3.6 Flash</strong> podporuje rychlý režim bez dlouhého přemýšlení a je výrazně přesnější než Flash-Lite.
@@ -647,6 +659,6 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js?v=19"></script>
+  <script src="/static/app.js?v=20"></script>
 </body>
 </html>
