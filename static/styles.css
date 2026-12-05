@@ -207,6 +207,34 @@ body {
 }
 
 /* Summary Ring & Macros */
+.summary-head-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.export-btns {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.export-btns .btn {
+  text-decoration: none;
+  flex: 1;
+  min-width: 160px;
+}
+
+.barcode-label-fallback {
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 12px;
+  background: rgba(16, 185, 129, 0.1);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+}
+
 .summary-top {
   display: flex;
   align-items: center;

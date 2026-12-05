@@ -63,7 +63,22 @@ class CalorieDB:
                     logged_date TEXT NOT NULL,
                     water_ml INTEGER NOT NULL DEFAULT 0,
                     checked_json TEXT NOT NULL DEFAULT '[]',
+                    day_mode TEXT NOT NULL DEFAULT 'rest',
                     PRIMARY KEY (user_id, logged_date)
+                );
+
+                CREATE TABLE IF NOT EXISTS user_goal_presets (
+                    user_id INTEGER NOT NULL,
+                    preset_key TEXT NOT NULL,
+                    daily_kcal REAL NOT NULL DEFAULT 2200,
+                    protein_g REAL NOT NULL DEFAULT 140,
+                    carbs_g REAL NOT NULL DEFAULT 240,
+                    sugar_g REAL NOT NULL DEFAULT 50,
+                    fat_g REAL NOT NULL DEFAULT 70,
+                    saturated_fat_g REAL NOT NULL DEFAULT 20,
+                    fiber_g REAL NOT NULL DEFAULT 30,
+                    salt_g REAL NOT NULL DEFAULT 5,
+                    PRIMARY KEY (user_id, preset_key)
                 );
 
                 CREATE TABLE IF NOT EXISTS weight_logs (
@@ -106,6 +121,13 @@ class CalorieDB:
                     "accurate_model": "TEXT NOT NULL DEFAULT 'gemini-3.6-flash'",
                     "water_goal_ml": f"INTEGER NOT NULL DEFAULT {DEFAULT_WATER_GOAL_ML}",
                     "supplements_json": f"TEXT NOT NULL DEFAULT '{json.dumps(DEFAULT_SUPPLEMENTS, ensure_ascii=False)}'",
+                },
+            )
+            self._ensure_columns(
+                conn,
+                "daily_habits",
+                {
+                    "day_mode": "TEXT NOT NULL DEFAULT 'rest'",
                 },
             )
             self._ensure_columns(
@@ -329,7 +351,7 @@ class CalorieDB:
         supplements = user["supplements"] if user else list(DEFAULT_SUPPLEMENTS)
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT water_ml, checked_json FROM daily_habits WHERE user_id = ? AND logged_date = ?",
+                "SELECT water_ml, checked_json, day_mode FROM daily_habits WHERE user_id = ? AND logged_date = ?",
                 (user_id, target_date.isoformat()),
             ).fetchone()
             if not row:
@@ -339,6 +361,7 @@ class CalorieDB:
                     "water_goal_ml": water_goal_ml,
                     "supplements": supplements,
                     "checked": [],
+                    "day_mode": "rest",
                 }
             return {
                 "date": target_date.isoformat(),
@@ -346,6 +369,7 @@ class CalorieDB:
                 "water_goal_ml": water_goal_ml,
                 "supplements": supplements,
                 "checked": json.loads(row["checked_json"]),
+                "day_mode": "training" if row["day_mode"] == "training" else "rest",
             }
 
     def update_daily_habits(
@@ -357,6 +381,7 @@ class CalorieDB:
         water_delta_ml: Optional[int] = None,
         toggle_supplement: Optional[str] = None,
         checked: Optional[list[str]] = None,
+        day_mode: Optional[str] = None,
     ) -> dict[str, Any]:
         current = self.get_daily_habits(target_date, user_id=user_id)
         new_water = current["water_ml"]
@@ -375,20 +400,26 @@ class CalorieDB:
             elif name:
                 new_checked.append(name)
 
+        new_mode = current["day_mode"]
+        if day_mode in ("rest", "training"):
+            new_mode = day_mode
+
         with self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO daily_habits (user_id, logged_date, water_ml, checked_json)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO daily_habits (user_id, logged_date, water_ml, checked_json, day_mode)
+                VALUES (?, ?, ?, ?, ?)
                 ON CONFLICT(user_id, logged_date) DO UPDATE SET
                     water_ml = excluded.water_ml,
-                    checked_json = excluded.checked_json
+                    checked_json = excluded.checked_json,
+                    day_mode = excluded.day_mode
                 """,
                 (
                     user_id,
                     target_date.isoformat(),
                     new_water,
                     json.dumps(new_checked, ensure_ascii=False),
+                    new_mode,
                 ),
             )
         return self.get_daily_habits(target_date, user_id=user_id)
@@ -485,12 +516,61 @@ class CalorieDB:
                 (barcode, json.dumps(product, ensure_ascii=False), datetime.now().isoformat()),
             )
 
-    # --- Goals ---
+    # --- Goals (Rest & Training Presets) ---
 
-    def get_goals(self, user_id: int = 1) -> UserGoals:
+    def _ensure_goal_presets(self, conn: sqlite3.Connection, user_id: int) -> None:
+        conn.execute("INSERT OR IGNORE INTO user_goals (user_id) VALUES (?)", (user_id,))
+        base = conn.execute("SELECT * FROM user_goals WHERE user_id = ?", (user_id,)).fetchone()
+        # Seed 'rest' from existing user_goals and 'training' with +300 kcal / +75g carbs if missing
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO user_goal_presets (
+                user_id, preset_key, daily_kcal, protein_g, carbs_g, sugar_g,
+                fat_g, saturated_fat_g, fiber_g, salt_g
+            )
+            VALUES (?, 'rest', ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                user_id,
+                base["daily_kcal"],
+                base["protein_g"],
+                base["carbs_g"],
+                base["sugar_g"],
+                base["fat_g"],
+                base["saturated_fat_g"],
+                base["fiber_g"],
+                base["salt_g"],
+            ),
+        )
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO user_goal_presets (
+                user_id, preset_key, daily_kcal, protein_g, carbs_g, sugar_g,
+                fat_g, saturated_fat_g, fiber_g, salt_g
+            )
+            VALUES (?, 'training', ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                user_id,
+                round(base["daily_kcal"] + 300, 1),
+                base["protein_g"],
+                round(base["carbs_g"] + 75, 1),
+                base["sugar_g"],
+                base["fat_g"],
+                base["saturated_fat_g"],
+                base["fiber_g"],
+                base["salt_g"],
+            ),
+        )
+
+    def get_goals(self, user_id: int = 1, preset: str = "rest") -> UserGoals:
+        key = "training" if preset == "training" else "rest"
         with self._connect() as conn:
-            conn.execute("INSERT OR IGNORE INTO user_goals (user_id) VALUES (?)", (user_id,))
-            row = conn.execute("SELECT * FROM user_goals WHERE user_id = ?", (user_id,)).fetchone()
+            self._ensure_goal_presets(conn, user_id)
+            row = conn.execute(
+                "SELECT * FROM user_goal_presets WHERE user_id = ? AND preset_key = ?",
+                (user_id, key),
+            ).fetchone()
             return UserGoals(
                 daily_kcal=row["daily_kcal"],
                 protein_g=row["protein_g"],
@@ -502,15 +582,22 @@ class CalorieDB:
                 salt_g=row["salt_g"],
             )
 
-    def update_goals(self, goals: UserGoals, user_id: int = 1) -> UserGoals:
+    def get_all_goal_presets(self, user_id: int = 1) -> dict[str, dict[str, Any]]:
+        return {
+            "rest": self.get_goals(user_id=user_id, preset="rest").model_dump(),
+            "training": self.get_goals(user_id=user_id, preset="training").model_dump(),
+        }
+
+    def update_goals(self, goals: UserGoals, user_id: int = 1, preset: str = "rest") -> UserGoals:
+        key = "training" if preset == "training" else "rest"
         with self._connect() as conn:
-            conn.execute("INSERT OR IGNORE INTO user_goals (user_id) VALUES (?)", (user_id,))
+            self._ensure_goal_presets(conn, user_id)
             conn.execute(
                 """
-                UPDATE user_goals
+                UPDATE user_goal_presets
                 SET daily_kcal = ?, protein_g = ?, carbs_g = ?, sugar_g = ?,
                     fat_g = ?, saturated_fat_g = ?, fiber_g = ?, salt_g = ?
-                WHERE user_id = ?
+                WHERE user_id = ? AND preset_key = ?
                 """,
                 (
                     goals.daily_kcal,
@@ -522,9 +609,30 @@ class CalorieDB:
                     goals.fiber_g,
                     goals.salt_g,
                     user_id,
+                    key,
                 ),
             )
-        return self.get_goals(user_id=user_id)
+            if key == "rest":
+                conn.execute(
+                    """
+                    UPDATE user_goals
+                    SET daily_kcal = ?, protein_g = ?, carbs_g = ?, sugar_g = ?,
+                        fat_g = ?, saturated_fat_g = ?, fiber_g = ?, salt_g = ?
+                    WHERE user_id = ?
+                    """,
+                    (
+                        goals.daily_kcal,
+                        goals.protein_g,
+                        goals.carbs_g,
+                        goals.sugar_g,
+                        goals.fat_g,
+                        goals.saturated_fat_g,
+                        goals.fiber_g,
+                        goals.salt_g,
+                        user_id,
+                    ),
+                )
+        return self.get_goals(user_id=user_id, preset=key)
 
     # --- Meals CRUD ---
 
@@ -701,7 +809,9 @@ class CalorieDB:
             return [self._row_to_meal_dict(r) for r in rows]
 
     def get_daily_summary(self, target_date: date, user_id: int = 1) -> dict[str, Any]:
-        goals = self.get_goals(user_id=user_id)
+        habits = self.get_daily_habits(target_date, user_id=user_id)
+        day_mode = habits["day_mode"]
+        goals = self.get_goals(user_id=user_id, preset=day_mode)
         meals = self.get_meals_by_date(target_date, user_id=user_id)
         totals = {
             "kcal": round(sum(m["total_kcal"] for m in meals), 1),
@@ -725,10 +835,51 @@ class CalorieDB:
         }
         return {
             "date": target_date.isoformat(),
+            "day_mode": day_mode,
             "goals": goals.model_dump(),
             "totals": totals,
             "remaining": remaining,
             "meals": meals,
+            "habits": habits,
+        }
+
+    def export_user_data(self, user_id: int) -> dict[str, Any]:
+        """Export all diary meals, goal presets, daily habits, and weight logs for one user."""
+        user = self.get_user_by_id(user_id)
+        with self._connect() as conn:
+            meals = [
+                self._row_to_meal_dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM meal_logs WHERE user_id = ? ORDER BY logged_date ASC, logged_at ASC, id ASC",
+                    (user_id,),
+                ).fetchall()
+            ]
+            habits = [
+                {
+                    "logged_date": r["logged_date"],
+                    "water_ml": int(r["water_ml"]),
+                    "checked": json.loads(r["checked_json"]),
+                    "day_mode": r["day_mode"],
+                }
+                for r in conn.execute(
+                    "SELECT logged_date, water_ml, checked_json, day_mode FROM daily_habits WHERE user_id = ? ORDER BY logged_date ASC",
+                    (user_id,),
+                ).fetchall()
+            ]
+            weights = [
+                {"logged_date": r["logged_date"], "weight_kg": float(r["weight_kg"])}
+                for r in conn.execute(
+                    "SELECT logged_date, weight_kg FROM weight_logs WHERE user_id = ? ORDER BY logged_date ASC",
+                    (user_id,),
+                ).fetchall()
+            ]
+        return {
+            "exported_at": datetime.now().isoformat(),
+            "username": user["username"] if user else str(user_id),
+            "goal_presets": self.get_all_goal_presets(user_id=user_id),
+            "meals": meals,
+            "daily_habits": habits,
+            "weight_logs": weights,
         }
 
     def get_favorites(self, user_id: int = 1) -> list[dict[str, Any]]:

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import hmac
+import io
+import json
 import logging
 import os
 import sqlite3
@@ -16,7 +19,7 @@ from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -184,6 +187,7 @@ class HabitsUpdateRequest(BaseModel):
     water_delta_ml: Optional[int] = Field(default=None, ge=-5000, le=5000)
     toggle_supplement: Optional[str] = None
     checked: Optional[list[str]] = None
+    day_mode: Optional[str] = None
 
 
 class WeightLogRequest(BaseModel):
@@ -469,14 +473,82 @@ async def lookup_barcode(code: str, user: dict[str, Any] = Depends(require_user)
     return {"found": True, "source": "openfoodfacts", **product}
 
 
+@app.post("/api/barcode/{code}/from-label")
+async def save_barcode_from_label(
+    code: str,
+    image: UploadFile = File(...),
+    product_name: Optional[str] = Form(default=None),
+    user: dict[str, Any] = Depends(require_user),
+):
+    """Read a nutrition label photo via Gemini, store it under the EAN in barcode_cache, and return it."""
+    try:
+        clean = normalize_barcode(code)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    image_bytes = await image.read()
+    if not image_bytes:
+        raise HTTPException(status_code=400, detail="Nahraj prosím fotku nutriční tabulky.")
+    if len(image_bytes) > 15 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Obrázek je příliš velký (max 15 MB).")
+    mime_type = image.content_type if (image.content_type and image.content_type.startswith("image/")) else "image/jpeg"
+
+    analyzer = _get_analyzer_for_user(user)
+    raw_model = user.get("accurate_model") or "gemini-3.6-flash"
+    user_accurate_model = raw_model if raw_model in ALLOWED_ACCURATE_MODELS else "gemini-3.6-flash"
+
+    name_hint = f" Název produktu: {product_name.strip()}." if (product_name and product_name.strip()) else ""
+    prompt = (
+        f"Přečti nutriční tabulku z této fotky pro produkt s čárovým kódem EAN {clean}.{name_hint} "
+        "Vrať přesně 1 položku v `items` s `estimated_grams` = 100 a všemi nutričními hodnotami "
+        "(kcal, protein_g, carbs_g, sugar_g, fat_g, saturated_fat_g, fiber_g, salt_g) přesně přepočítanými na 100 g "
+        "(nebo 100 ml u nápojů). Jako `name` a `meal_name` uveď název produktu (pokud je na obalu vidět nebo zadaný)."
+    )
+
+    try:
+        result = await run_in_threadpool(
+            analyzer.analyze,
+            text=prompt,
+            image_bytes=image_bytes,
+            image_mime_type=mime_type,
+            mode="accurate",
+            accurate_model_override=user_accurate_model,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Chyba při čtení etikety přes Gemini: {exc}") from exc
+
+    first_item = result.analysis.items[0].model_dump()
+    # Normalize to 100g if Gemini returned a different weight
+    grams = float(first_item.get("estimated_grams") or 100)
+    if grams > 0 and abs(grams - 100.0) > 1.0:
+        factor = 100.0 / grams
+        first_item["estimated_grams"] = 100.0
+        for field in ("kcal", "protein_g", "carbs_g", "sugar_g", "fat_g", "saturated_fat_g", "fiber_g"):
+            first_item[field] = round(float(first_item.get(field) or 0) * factor, 1)
+        first_item["salt_g"] = round(float(first_item.get("salt_g") or 0) * factor, 2)
+
+    final_name = (product_name.strip() if (product_name and product_name.strip()) else result.analysis.meal_name) or first_item["name"]
+    first_item["name"] = final_name
+    first_item["confidence"] = "high"
+
+    cached_product = {
+        "barcode": clean,
+        "meal_name": final_name,
+        "assumptions": [
+            f"Uloženo pod EAN {clean} z fotky etikety — hodnoty jsou na 100 g, uprav gramáž podle své porce."
+        ],
+        "item": first_item,
+    }
+    db.save_cached_barcode(clean, cached_product)
+    return {"found": True, "source": "label_scan", **cached_product}
+
+
 # --- Diary & Meals endpoints ---
 
 
 @app.get("/api/day/{target_date}")
 def get_day(target_date: date, user: dict[str, Any] = Depends(require_user)):
-    summary = db.get_daily_summary(target_date, user_id=user["id"])
-    summary["habits"] = db.get_daily_habits(target_date, user_id=user["id"])
-    return summary
+    return db.get_daily_summary(target_date, user_id=user["id"])
 
 
 @app.put("/api/habits/{target_date}")
@@ -492,6 +564,7 @@ def update_habits(
         water_delta_ml=payload.water_delta_ml,
         toggle_supplement=payload.toggle_supplement,
         checked=payload.checked,
+        day_mode=payload.day_mode,
     )
 
 
@@ -591,13 +664,86 @@ def list_recent(limit: int = Query(default=15, ge=1, le=50), user: dict[str, Any
 
 
 @app.get("/api/goals")
-def get_goals(user: dict[str, Any] = Depends(require_user)):
-    return db.get_goals(user_id=user["id"]).model_dump()
+def get_goals(
+    preset: Optional[str] = Query(default=None),
+    user: dict[str, Any] = Depends(require_user),
+):
+    if preset in ("rest", "training"):
+        return db.get_goals(user_id=user["id"], preset=preset).model_dump()
+    presets = db.get_all_goal_presets(user_id=user["id"])
+    return {**presets["rest"], "presets": presets}
 
 
 @app.put("/api/goals")
-def update_goals(goals: UserGoals, user: dict[str, Any] = Depends(require_user)):
-    return db.update_goals(goals, user_id=user["id"]).model_dump()
+def update_goals(
+    goals: UserGoals,
+    preset: str = Query(default="rest"),
+    user: dict[str, Any] = Depends(require_user),
+):
+    key = "training" if preset == "training" else "rest"
+    updated = db.update_goals(goals, user_id=user["id"], preset=key).model_dump()
+    return {**updated, "preset": key, "presets": db.get_all_goal_presets(user_id=user["id"])}
+
+
+@app.get("/api/export")
+def export_data(
+    format: str = Query(default="json"),
+    user: dict[str, Any] = Depends(require_user),
+):
+    data = db.export_user_data(user["id"])
+    today_str = date.today().isoformat()
+    if format.lower() == "csv":
+        buf = io.StringIO()
+        buf.write("\ufeff")  # UTF-8 BOM for Czech characters in Excel
+        writer = csv.writer(buf, delimiter=";")
+        writer.writerow(
+            [
+                "datum",
+                "cas",
+                "chod",
+                "jidlo",
+                "kcal",
+                "bilkoviny_g",
+                "sacharidy_g",
+                "cukry_g",
+                "tuky_g",
+                "nas_tuky_g",
+                "vlaknina_g",
+                "sul_g",
+            ]
+        )
+        for m in data["meals"]:
+            writer.writerow(
+                [
+                    m["logged_date"],
+                    m["logged_at"],
+                    m["meal_type"],
+                    m["meal_name"],
+                    m["total_kcal"],
+                    m["total_protein_g"],
+                    m["total_carbs_g"],
+                    m["total_sugar_g"],
+                    m["total_fat_g"],
+                    m["total_saturated_fat_g"],
+                    m["total_fiber_g"],
+                    m["total_salt_g"],
+                ]
+            )
+        return PlainTextResponse(
+            content=buf.getvalue(),
+            media_type="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="kalorie-ai-jidla-{today_str}.csv"'
+            },
+        )
+
+    return PlainTextResponse(
+        content=json.dumps(data, ensure_ascii=False, indent=2),
+        media_type="application/json; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="kalorie-ai-zaloha-{today_str}.json"'
+        },
+    )
 
 
 @app.get("/api/stats/week")

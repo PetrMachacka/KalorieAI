@@ -11,7 +11,7 @@
   <link rel="manifest" href="/static/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=16" />
+  <link rel="stylesheet" href="/static/styles.css?v=17" />
 </head>
 <body>
   <div class="app-shell">
@@ -37,6 +37,17 @@
       <section id="tab-diary" class="tab-panel active">
         <!-- Daily Summary Card -->
         <div class="card summary-card">
+          <div class="summary-head-bar">
+            <span class="muted small" style="font-weight: 600;">Denní přehled</span>
+            <div class="mode-toggle" id="dayModeToggle" role="group" aria-label="Režim dne">
+              <button type="button" class="mode-btn active" data-day-mode="rest">
+                <span>🛋️</span><span>Volno</span>
+              </button>
+              <button type="button" class="mode-btn" data-day-mode="training">
+                <span>🏋️</span><span>Trénink</span>
+              </button>
+            </div>
+          </div>
           <div class="summary-top">
             <div class="kcal-ring-wrap">
               <svg class="kcal-ring" viewBox="0 0 120 120">
@@ -421,7 +432,17 @@
         </div>
 
         <div class="card">
-          <h2>Denní cíle</h2>
+          <div class="card-title-row">
+            <h2>Denní cíle</h2>
+            <div class="mode-toggle" id="goalPresetToggle" role="group" aria-label="Preset cílů">
+              <button type="button" class="mode-btn active" data-goal-preset="rest">
+                <span>🛋️</span><span>Volno</span>
+              </button>
+              <button type="button" class="mode-btn" data-goal-preset="training">
+                <span>🏋️</span><span>Trénink</span>
+              </button>
+            </div>
+          </div>
           <form id="goalsForm" class="goals-form">
             <div class="goals-grid">
               <label class="field">
@@ -507,6 +528,17 @@
             Spočítat a předvyplnit
           </button>
         </div>
+
+        <div class="card">
+          <h2>Export & Záloha dat</h2>
+          <p class="muted small" style="margin: 6px 0 12px;">
+            Stáhni si historii jídel do Excelu (CSV) nebo kompletní zálohu celého účtu (JSON).
+          </p>
+          <div class="export-btns">
+            <a class="btn btn-secondary" href="/api/export?format=csv" download>⬇ Export CSV (Excel)</a>
+            <a class="btn btn-secondary" href="/api/export?format=json" download>⬇ Export JSON (záloha)</a>
+          </div>
+        </div>
       </section>
     </main>
 
@@ -582,10 +614,20 @@
         <input type="text" id="manualBarcodeInput" inputmode="numeric" placeholder="Nebo zadej EAN ručně (např. 859...)" />
         <button type="submit" class="btn btn-primary" id="manualBarcodeBtn">Najít</button>
       </form>
+      <div id="barcodeLabelFallback" class="barcode-label-fallback hidden">
+        <p class="small" style="margin-bottom: 8px;">
+          Vyfoť nutriční tabulku na obalu — Gemini ji přečte a uloží pod kód <strong id="fallbackEanText"></strong> do databáze pro příští sken.
+        </p>
+        <input type="text" id="fallbackProductName" placeholder="Název produktu (volitelné)" style="margin-bottom: 8px;" />
+        <label class="btn btn-primary" style="width: 100%;" id="fallbackLabelBtn">
+          📸 Vyfotit etiketu a uložit pod EAN
+          <input type="file" id="fallbackLabelInput" accept="image/*" capture="environment" hidden />
+        </label>
+      </div>
     </div>
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js?v=16"></script>
+  <script src="/static/app.js?v=17"></script>
 </body>
 </html>

@@ -26,6 +26,9 @@
   let deferredInstallPrompt = null;
   let expandedMealIds = new Set();
   let collapsedSlots = new Set();
+  let activeGoalPreset = "rest";
+  let goalPresetsCache = null;
+  let lastMissingBarcode = null;
 
   // --- DOM refs ---
   const el = (id) => document.getElementById(id);
@@ -371,6 +374,10 @@
 
   function renderSummary(data) {
     const { goals, totals, remaining } = data;
+    const dayMode = data.day_mode === "training" ? "training" : "rest";
+    document.querySelectorAll("[data-day-mode]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.dayMode === dayMode);
+    });
     const ratio = goals.daily_kcal > 0 ? totals.kcal / goals.daily_kcal : 0;
     const clamped = Math.min(Math.max(ratio, 0), 1);
 
@@ -510,6 +517,20 @@
         </div>`;
       })
       .join("");
+  }
+
+  async function setDayMode(mode) {
+    try {
+      await api(`/api/habits/${currentDate}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ day_mode: mode }),
+      });
+      await loadDay();
+      showToast(mode === "training" ? "Přepnuto na Tréninkový den 🏋️" : "Přepnuto na Netréninkový den 🛋️");
+    } catch (err) {
+      showToast(err.message);
+    }
   }
 
   // --- AI Analyze & Review Flow ---
@@ -976,6 +997,8 @@
   async function closeBarcodeModal() {
     await stopBarcodeScanner();
     el("barcodeModal")?.classList.add("hidden");
+    el("barcodeLabelFallback")?.classList.add("hidden");
+    lastMissingBarcode = null;
     barcodeBusy = false;
   }
 
@@ -987,6 +1010,8 @@
     }
     if (barcodeBusy) return;
     barcodeBusy = true;
+    lastMissingBarcode = null;
+    el("barcodeLabelFallback")?.classList.add("hidden");
     el("barcodeStatus").textContent = `⏳ Hledám produkt ${clean} v Open Food Facts...`;
     await stopBarcodeScanner();
 
@@ -1002,10 +1027,53 @@
         interaction_id: null,
         editingMealId: null,
       });
-      showToast(res.source === "cache" ? "Načteno z lokální cache ⚡" : "Produkt načten z Open Food Facts ✓");
+      showToast(res.source === "cache" ? "Načteno z lokální databáze ⚡" : "Produkt načten z Open Food Facts ✓");
     } catch (err) {
       barcodeBusy = false;
       el("barcodeStatus").textContent = err.message;
+      // Show label-photo fallback so user can scan the nutrition table and save it under this EAN
+      lastMissingBarcode = clean;
+      if (el("fallbackEanText")) el("fallbackEanText").textContent = clean;
+      if (el("fallbackProductName")) el("fallbackProductName").value = "";
+      if (el("fallbackLabelInput")) el("fallbackLabelInput").value = "";
+      el("barcodeLabelFallback")?.classList.remove("hidden");
+    }
+  }
+
+  async function handleFallbackLabelUpload(e) {
+    const file = e.target.files?.[0];
+    if (!file || !lastMissingBarcode) return;
+    const ean = lastMissingBarcode;
+    const prodName = el("fallbackProductName")?.value.trim() || "";
+    const btn = el("fallbackLabelBtn");
+    el("barcodeStatus").textContent = `⏳ Gemini čte nutriční tabulku a ukládá pod EAN ${ean}...`;
+    if (btn) btn.style.pointerEvents = "none";
+
+    try {
+      const compressed = await compressImageFile(file, 1024, 0.85);
+      const fd = new FormData();
+      fd.append("image", compressed);
+      if (prodName) fd.append("product_name", prodName);
+      const res = await api(`/api/barcode/${encodeURIComponent(ean)}/from-label`, {
+        method: "POST",
+        body: fd,
+      });
+      await closeBarcodeModal();
+      openReviewPanel({
+        meal_name: res.meal_name,
+        meal_type: suggestMealSlotByTime(),
+        items: [res.item],
+        assumptions: res.assumptions || [],
+        clarification_question: null,
+        interaction_id: null,
+        editingMealId: null,
+      });
+      showToast(`Uloženo pod EAN ${ean} pro příští sken ✓`);
+    } catch (err) {
+      el("barcodeStatus").textContent = err.message;
+    } finally {
+      if (btn) btn.style.pointerEvents = "";
+      e.target.value = "";
     }
   }
 
@@ -1513,17 +1581,32 @@
 
   // --- Goals & TDEE Calculator ---
 
+  function fillGoalsInputs(g) {
+    el("goalKcal").value = Math.round(g.daily_kcal);
+    el("goalProtein").value = Math.round(g.protein_g);
+    el("goalCarbs").value = Math.round(g.carbs_g);
+    el("goalSugar").value = Math.round(g.sugar_g ?? 50);
+    el("goalFat").value = Math.round(g.fat_g);
+    el("goalSatFat").value = Math.round(g.saturated_fat_g ?? 20);
+    el("goalFiber").value = Math.round(g.fiber_g);
+    el("goalSalt").value = Number(g.salt_g ?? 5).toFixed(1);
+  }
+
+  function setActiveGoalPreset(preset) {
+    activeGoalPreset = preset === "training" ? "training" : "rest";
+    document.querySelectorAll("[data-goal-preset]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.goalPreset === activeGoalPreset);
+    });
+    if (goalPresetsCache && goalPresetsCache[activeGoalPreset]) {
+      fillGoalsInputs(goalPresetsCache[activeGoalPreset]);
+    }
+  }
+
   async function loadGoalsForm() {
     try {
-      const g = await api("/api/goals");
-      el("goalKcal").value = Math.round(g.daily_kcal);
-      el("goalProtein").value = Math.round(g.protein_g);
-      el("goalCarbs").value = Math.round(g.carbs_g);
-      el("goalSugar").value = Math.round(g.sugar_g ?? 50);
-      el("goalFat").value = Math.round(g.fat_g);
-      el("goalSatFat").value = Math.round(g.saturated_fat_g ?? 20);
-      el("goalFiber").value = Math.round(g.fiber_g);
-      el("goalSalt").value = Number(g.salt_g ?? 5).toFixed(1);
+      const data = await api("/api/goals");
+      goalPresetsCache = data.presets || { rest: data, training: data };
+      setActiveGoalPreset(activeGoalPreset);
     } catch (err) {
       showToast(err.message);
     }
@@ -1532,7 +1615,7 @@
   async function handleSaveGoals(e) {
     e.preventDefault();
     try {
-      await api("/api/goals", {
+      const res = await api(`/api/goals?preset=${activeGoalPreset}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1546,9 +1629,12 @@
           salt_g: Number(el("goalSalt").value),
         }),
       });
+      if (res.presets) goalPresetsCache = res.presets;
       const msg = el("goalsSavedMsg");
+      msg.textContent =
+        activeGoalPreset === "training" ? "Tréninkové cíle uloženy ✓" : "Cíle pro volný den uloženy ✓";
       msg.classList.remove("hidden");
-      setTimeout(() => msg.classList.add("hidden"), 2000);
+      setTimeout(() => msg.classList.add("hidden"), 2200);
       await loadDay();
     } catch (err) {
       showToast(err.message);
@@ -1682,7 +1768,14 @@
   el("removeImageBtn").addEventListener("click", clearSelectedImage);
   el("openBarcodeBtn")?.addEventListener("click", openBarcodeModal);
   el("closeBarcodeBtn")?.addEventListener("click", closeBarcodeModal);
+  el("fallbackLabelInput")?.addEventListener("change", handleFallbackLabelUpload);
   el("voiceInputBtn")?.addEventListener("click", toggleVoiceInput);
+  document.querySelectorAll("[data-day-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => setDayMode(btn.dataset.dayMode));
+  });
+  document.querySelectorAll("[data-goal-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => setActiveGoalPreset(btn.dataset.goalPreset));
+  });
   el("manualBarcodeForm")?.addEventListener("submit", (e) => {
     e.preventDefault();
     lookupBarcodeAndOpen(el("manualBarcodeInput").value);
