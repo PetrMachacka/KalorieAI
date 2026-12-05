@@ -11,7 +11,7 @@
   <link rel="manifest" href="/static/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=5" />
+  <link rel="stylesheet" href="/static/styles.css?v=6" />
 </head>
 <body>
   <div class="app-shell">
@@ -163,7 +163,7 @@
             <textarea
               id="mealTextInput"
               rows="2"
-              placeholder="Napiš, co jsi snědl/a (např. 2 míchaná vejce na másle, krajíc Šumavy), vlož fotku přes Ctrl+V, nebo vyber soubor..."
+              placeholder="Napiš nebo nadiktuj, co jsi snědl/a (Enter = analyzovat, Shift+Enter = nový řádek), nebo vlož fotku přes Ctrl+V..."
             ></textarea>
 
             <div class="photo-row">
@@ -174,6 +174,9 @@
                 </label>
                 <button type="button" class="btn btn-secondary" id="openBarcodeBtn" title="Naskenovat čárový kód produktu">
                   ▮▯ Kód
+                </button>
+                <button type="button" class="btn btn-secondary" id="voiceInputBtn" title="Diktovat hlasem (čeština)">
+                  🎤 Hlas
                 </button>
               </div>
               <button type="submit" class="btn btn-primary" id="analyzeBtn">
@@ -463,6 +466,6 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js?v=5"></script>
+  <script src="/static/app.js?v=6"></script>
 </body>
 </html>

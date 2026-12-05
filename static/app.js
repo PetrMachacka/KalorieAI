@@ -872,6 +872,92 @@
     el("manualBarcodeInput")?.focus();
   }
 
+  // --- Voice Input (Web Speech API, Czech) ---
+
+  let speechRecognition = null;
+  let isRecordingVoice = false;
+  let voiceBaseText = "";
+
+  function setVoiceButtonState(recording) {
+    isRecordingVoice = recording;
+    const btn = el("voiceInputBtn");
+    if (!btn) return;
+    btn.classList.toggle("btn-recording", recording);
+    btn.textContent = recording ? "⏹ Poslouchám..." : "🎤 Hlas";
+  }
+
+  function stopVoiceInput() {
+    if (speechRecognition) {
+      try {
+        speechRecognition.stop();
+      } catch {
+        // ignore
+      }
+      speechRecognition = null;
+    }
+    setVoiceButtonState(false);
+  }
+
+  function toggleVoiceInput() {
+    if (isRecordingVoice) {
+      stopVoiceInput();
+      return;
+    }
+
+    const SpeechRecognitionCtor = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognitionCtor) {
+      showToast("Prohlížeč nepodporuje hlasový vstup (zkus Chrome nebo Safari).");
+      return;
+    }
+
+    const textarea = el("mealTextInput");
+    voiceBaseText = textarea.value.trim();
+
+    const recognition = new SpeechRecognitionCtor();
+    recognition.lang = "cs-CZ";
+    recognition.interimResults = true;
+    recognition.continuous = false;
+    recognition.maxAlternatives = 1;
+
+    recognition.onstart = () => {
+      setVoiceButtonState(true);
+    };
+
+    recognition.onresult = (event) => {
+      let transcript = "";
+      for (let i = 0; i < event.results.length; i++) {
+        transcript += event.results[i][0].transcript;
+      }
+      const cleanTranscript = transcript.trim();
+      textarea.value = voiceBaseText
+        ? `${voiceBaseText} ${cleanTranscript}`.trim()
+        : cleanTranscript;
+    };
+
+    recognition.onerror = (event) => {
+      if (event.error === "not-allowed") {
+        showToast("Přístup k mikrofonu byl zamítnut.");
+      } else if (event.error !== "no-speech" && event.error !== "aborted") {
+        showToast(`Chyba mikrofonu: ${event.error}`);
+      }
+      stopVoiceInput();
+    };
+
+    recognition.onend = () => {
+      speechRecognition = null;
+      setVoiceButtonState(false);
+      textarea.focus();
+    };
+
+    speechRecognition = recognition;
+    try {
+      recognition.start();
+    } catch {
+      stopVoiceInput();
+      showToast("Nepodařilo se spustit mikrofon.");
+    }
+  }
+
   // --- Image Preview, Clipboard Paste & Drag-and-Drop ---
 
   function setSelectedImageFile(file, sourceLabel = "") {
@@ -1144,10 +1230,20 @@
   });
 
   el("analyzeForm").addEventListener("submit", handleAnalyzeSubmit);
+  el("mealTextInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      if (isRecordingVoice) stopVoiceInput();
+      if (!el("analyzeBtn").disabled) {
+        el("analyzeForm").requestSubmit();
+      }
+    }
+  });
   el("mealImageInput").addEventListener("change", handleImageSelect);
   el("removeImageBtn").addEventListener("click", clearSelectedImage);
   el("openBarcodeBtn")?.addEventListener("click", openBarcodeModal);
   el("closeBarcodeBtn")?.addEventListener("click", closeBarcodeModal);
+  el("voiceInputBtn")?.addEventListener("click", toggleVoiceInput);
   el("manualBarcodeForm")?.addEventListener("submit", (e) => {
     e.preventDefault();
     lookupBarcodeAndOpen(el("manualBarcodeInput").value);
