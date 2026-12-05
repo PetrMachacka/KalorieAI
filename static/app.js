@@ -24,6 +24,8 @@
   let authMode = "login"; // 'login' | 'register'
   let inviteRequired = false;
   let deferredInstallPrompt = null;
+  let expandedMealIds = new Set();
+  let collapsedSlots = new Set();
 
   // --- DOM refs ---
   const el = (id) => document.getElementById(id);
@@ -316,63 +318,98 @@
       else grouped.lunch.push(m);
     }
 
-    container.innerHTML = MEAL_SLOTS.map((slot) => {
-      const slotMeals = grouped[slot.key];
-      const slotKcal = slotMeals.reduce((sum, m) => sum + m.total_kcal, 0);
+    const PRIMARY_SLOTS = new Set(["breakfast", "lunch", "dinner"]);
+    const visibleSlots = MEAL_SLOTS.filter(
+      (slot) => PRIMARY_SLOTS.has(slot.key) || grouped[slot.key].length > 0
+    );
 
-      const body =
-        slotMeals.length === 0
-          ? `<div class="slot-empty">Zatím nic nezapsáno</div>`
-          : slotMeals
-              .map(
-                (m) => `
-          <div class="meal-entry" data-meal-id="${m.id}">
-            <div class="meal-entry-top">
-              <div>
-                <div class="meal-entry-title">${escapeHtml(m.meal_name)}</div>
-                <div class="meal-entry-macros">
-                  <strong>${Math.round(m.total_kcal)} kcal</strong> ·
-                  B ${m.total_protein_g.toFixed(1)} g ·
-                  S ${m.total_carbs_g.toFixed(1)} g ·
-                  T ${m.total_fat_g.toFixed(1)} g
-                </div>
-                <div class="meal-entry-micros detail-only">
-                  Cukry ${(m.total_sugar_g || 0).toFixed(1)} g ·
-                  Nas. tuky ${(m.total_saturated_fat_g || 0).toFixed(1)} g ·
-                  Vláknina ${(m.total_fiber_g || 0).toFixed(1)} g ·
-                  Sůl ${(m.total_salt_g || 0).toFixed(1)} g
-                </div>
-              </div>
-              <div class="meal-entry-actions">
-                <button class="icon-btn ${m.is_favorite ? "fav-active" : ""}" data-action="fav" data-id="${m.id}" title="Oblíbené">★</button>
-                <button class="icon-btn" data-action="edit" data-id="${m.id}" title="Upravit">✎</button>
-                <button class="icon-btn" data-action="delete" data-id="${m.id}" title="Smazat">🗑</button>
-              </div>
-            </div>
-            <div class="meal-items-mini">
-              ${m.items
-                .map(
-                  (it) => `
+    container.innerHTML = visibleSlots
+      .map((slot) => {
+        const slotMeals = grouped[slot.key];
+        const slotKcal = slotMeals.reduce((sum, m) => sum + m.total_kcal, 0);
+        const slotP = slotMeals.reduce((sum, m) => sum + m.total_protein_g, 0);
+        const slotC = slotMeals.reduce((sum, m) => sum + m.total_carbs_g, 0);
+        const slotF = slotMeals.reduce((sum, m) => sum + m.total_fat_g, 0);
+        const isSlotCollapsed = collapsedSlots.has(slot.key);
+
+        const macroSub =
+          slotMeals.length > 0
+            ? `<span class="slot-macros">B ${Math.round(slotP)} · S ${Math.round(slotC)} · T ${Math.round(slotF)}</span>`
+            : `<span class="slot-macros">Prázdné</span>`;
+
+        const body =
+          slotMeals.length === 0 || isSlotCollapsed
+            ? ""
+            : `<div class="slot-body">${slotMeals
+                .map((m) => {
+                  const isExpanded = expandedMealIds.has(m.id);
+                  return `
+          <div class="meal-entry ${isExpanded ? "expanded" : ""}" data-meal-id="${m.id}">
+            <button type="button" class="meal-summary-row" data-toggle-meal="${m.id}">
+              <span class="meal-summary-title">${escapeHtml(m.meal_name)}</span>
+              <span class="meal-summary-right">
+                <strong>${Math.round(m.total_kcal)} kcal</strong>
+                <span class="chevron">${isExpanded ? "▴" : "▾"}</span>
+              </span>
+            </button>
+            ${
+              isExpanded
+                ? `
+            <div class="meal-details-drawer">
+              <div class="meal-details-top">
                 <div>
-                  <span>${escapeHtml(it.name)} (${Math.round(it.estimated_grams)} g)</span>
-                  <span>${Math.round(it.kcal)} kcal</span>
-                </div>`
-                )
-                .join("")}
-            </div>
-          </div>`
-              )
-              .join("");
+                  <div class="meal-entry-macros">
+                    B ${m.total_protein_g.toFixed(1)} g ·
+                    S ${m.total_carbs_g.toFixed(1)} g ·
+                    T ${m.total_fat_g.toFixed(1)} g
+                  </div>
+                  <div class="meal-entry-micros detail-only">
+                    Cukry ${(m.total_sugar_g || 0).toFixed(1)} g ·
+                    Nas. tuky ${(m.total_saturated_fat_g || 0).toFixed(1)} g ·
+                    Vláknina ${(m.total_fiber_g || 0).toFixed(1)} g ·
+                    Sůl ${(m.total_salt_g || 0).toFixed(1)} g
+                  </div>
+                </div>
+                <div class="meal-entry-actions">
+                  <button class="icon-btn ${m.is_favorite ? "fav-active" : ""}" data-action="fav" data-id="${m.id}" title="Oblíbené">★</button>
+                  <button class="icon-btn" data-action="edit" data-id="${m.id}" title="Upravit">✎</button>
+                  <button class="icon-btn" data-action="delete" data-id="${m.id}" title="Smazat">🗑</button>
+                </div>
+              </div>
+              <div class="meal-items-mini">
+                ${m.items
+                  .map(
+                    (it) => `
+                  <div>
+                    <span>${escapeHtml(it.name)} (${Math.round(it.estimated_grams)} g)</span>
+                    <span>${Math.round(it.kcal)} kcal</span>
+                  </div>`
+                  )
+                  .join("")}
+              </div>
+            </div>`
+                : ""
+            }
+          </div>`;
+                })
+                .join("")}</div>`;
 
-      return `
-        <div class="slot-card">
-          <div class="slot-header">
-            <h3>${slot.label}</h3>
-            <span class="slot-kcal">${Math.round(slotKcal)} kcal</span>
-          </div>
+        return `
+        <div class="slot-card ${slotMeals.length === 0 ? "slot-empty-card" : ""}">
+          <button type="button" class="slot-header" data-toggle-slot="${slot.key}">
+            <div class="slot-header-left">
+              <h3>${slot.label}</h3>
+              ${macroSub}
+            </div>
+            <div class="slot-header-right">
+              <span class="slot-kcal">${Math.round(slotKcal)} kcal</span>
+              ${slotMeals.length > 0 ? `<span class="chevron">${isSlotCollapsed ? "▾" : "▴"}</span>` : ""}
+            </div>
+          </button>
           ${body}
         </div>`;
-    }).join("");
+      })
+      .join("");
   }
 
   // --- AI Analyze & Review Flow ---
@@ -1011,6 +1048,24 @@
   // --- Meal List Actions ---
 
   async function handleMealsClick(e) {
+    const slotBtn = e.target.closest("[data-toggle-slot]");
+    if (slotBtn) {
+      const key = slotBtn.dataset.toggleSlot;
+      if (collapsedSlots.has(key)) collapsedSlots.delete(key);
+      else collapsedSlots.add(key);
+      if (currentDayData) renderMealSlots(currentDayData.meals);
+      return;
+    }
+
+    const mealBtn = e.target.closest("[data-toggle-meal]");
+    if (mealBtn) {
+      const id = Number(mealBtn.dataset.toggleMeal);
+      if (expandedMealIds.has(id)) expandedMealIds.delete(id);
+      else expandedMealIds.add(id);
+      if (currentDayData) renderMealSlots(currentDayData.meals);
+      return;
+    }
+
     const btn = e.target.closest("[data-action]");
     if (!btn) return;
     const action = btn.dataset.action;

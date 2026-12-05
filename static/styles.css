@@ -697,32 +697,65 @@ select:focus {
   cursor: pointer;
 }
 
-/* Meal Slots */
+/* Meal Slots (Compact Accordion) */
 .meals-container {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
 }
 
 .slot-card {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: 14px;
   overflow: hidden;
 }
 
+.slot-empty-card {
+  opacity: 0.72;
+}
+
 .slot-header {
-  padding: 12px 16px;
+  width: 100%;
+  background: rgba(255, 255, 255, 0.02);
+  border: none;
+  color: inherit;
+  font: inherit;
+  padding: 11px 14px;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  background: rgba(255, 255, 255, 0.02);
-  border-bottom: 1px solid var(--border);
+  gap: 10px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.slot-header:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.slot-header-left {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
 .slot-header h3 {
-  font-size: 0.95rem;
+  font-size: 0.94rem;
   font-weight: 700;
+}
+
+.slot-macros {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.slot-header-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .slot-kcal {
@@ -731,14 +764,16 @@ select:focus {
   color: var(--accent);
 }
 
-.slot-empty {
-  padding: 12px 16px;
-  font-size: 0.84rem;
+.chevron {
+  font-size: 0.78rem;
   color: var(--muted);
 }
 
+.slot-body {
+  border-top: 1px solid var(--border);
+}
+
 .meal-entry {
-  padding: 12px 16px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.05);
 }
 
@@ -746,11 +781,53 @@ select:focus {
   border-bottom: none;
 }
 
-.meal-entry-top {
+.meal-summary-row {
+  width: 100%;
+  background: transparent;
+  border: none;
+  color: inherit;
+  font: inherit;
+  padding: 10px 14px;
   display: flex;
   justify-content: space-between;
-  align-items: flex-start;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.meal-summary-row:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.meal-summary-title {
+  font-weight: 600;
+  font-size: 0.9rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.meal-summary-right {
+  display: flex;
+  align-items: center;
   gap: 8px;
+  flex-shrink: 0;
+  font-size: 0.85rem;
+  color: #cbd5e1;
+}
+
+.meal-details-drawer {
+  padding: 0 14px 12px;
+  background: rgba(11, 17, 32, 0.35);
+}
+
+.meal-details-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding-top: 8px;
 }
 
 .meal-entry-title {
@@ -761,12 +838,11 @@ select:focus {
 .meal-entry-macros {
   font-size: 0.8rem;
   color: var(--muted);
-  margin-top: 2px;
 }
 
 .meal-entry-actions {
   display: flex;
-  gap: 4px;
+  gap: 2px;
   flex-shrink: 0;
 }
 
