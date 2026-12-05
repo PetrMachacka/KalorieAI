@@ -16,6 +16,20 @@ from google import genai
 from .prompts import SYSTEM_INSTRUCTION
 from .schemas import COMPACT_MEAL_JSON_SCHEMA, MealAnalysis
 
+COACH_SYSTEM_TEMPLATE = """Jsi osobní nutriční a fitness kouč v aplikaci Kalorie AI.
+Máš přímý přístup k reálným datům uživatele z jeho kalorického deníku (viz JSON níže).
+
+Pravidla:
+1. Odpovídej přirozeně, konkrétně a stručně v jazyce uživatele (primárně česky). Žádné obecné učebnicové fráze.
+2. Vždy vycházej z reálných čísel uživatele (zbývající kcal, bílkoviny, sacharidy, cukry, tuky, nasycené tuky, vláknina, sůl, voda, 14denní trend, vývoj váhy).
+3. Když uživatel chce tip na jídlo do zbývajících maker, navrhni 2–3 konkrétní, reálné varianty s odhadem gramáže a maker tak, aby mu to dobře sedlo (případně využij i jeho oblíbená jídla nebo fotku lednice/menu, pokud ji poslal).
+4. Používej přehledné krátké odrážky a **tučné zvýraznění** pro klíčová čísla. Nepoužívej dlouhé stěny textu.
+5. Pokud uživatel nemá dost dat (např. ještě nezapsal váhu), krátce to zmiň a poraď z toho, co máš.
+
+AKTUÁLNÍ DATA UŽIVATELE (JSON):
+{context_json}
+"""
+
 logger = logging.getLogger("uvicorn.error")
 
 DEFAULT_MODEL = "gemini-3.6-flash"
@@ -289,3 +303,48 @@ class MealAnalyzer:
             priority_fallback=False,
             model_fallback=model_fb,
         )
+
+    def coach_chat(
+        self,
+        *,
+        message: str,
+        context_data: dict[str, Any],
+        previous_interaction_id: Optional[str] = None,
+        image_bytes: Optional[bytes] = None,
+        image_mime_type: str = "image/jpeg",
+        accurate_model_override: Optional[str] = None,
+    ) -> tuple[str, str, str]:
+        """Run a multi-turn coaching chat grounded in the user's live tracker data."""
+        import json
+
+        model_name, thinking_level = self.resolve_model_config("accurate", accurate_model_override)
+        system_instruction = COACH_SYSTEM_TEMPLATE.format(
+            context_json=json.dumps(context_data, ensure_ascii=False)
+        )
+
+        if image_bytes is not None:
+            input_payload: Any = [
+                {"type": "text", "text": message.strip() or "Podívej se na tento obrázek a poraď mi podle mých dnešních maker."},
+                _image_bytes_as_content(image_bytes, image_mime_type),
+            ]
+        else:
+            input_payload = message.strip()
+
+        call_kwargs: dict[str, Any] = {
+            "system_instruction": system_instruction,
+            "input": input_payload,
+        }
+        if previous_interaction_id:
+            call_kwargs["previous_interaction_id"] = previous_interaction_id
+
+        interaction, actual_model, _ = self._call_resilient(
+            model_name=model_name,
+            thinking_level=thinking_level,
+            allow_model_fallback=True,
+            **call_kwargs,
+        )
+
+        reply = (interaction.output_text or "").strip()
+        if not reply:
+            raise RuntimeError("AI Kouč vrátil prázdnou odpověď.")
+        return reply, interaction.id, actual_model

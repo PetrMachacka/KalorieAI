@@ -51,6 +51,9 @@
   let activeTab = "diary";
   let savedFavoritesCache = [];
   let savedRecentCache = [];
+  let coachInteractionId = null;
+  let coachImageFile = null;
+  let coachBusy = false;
 
   // --- DOM refs ---
   const el = (id) => document.getElementById(id);
@@ -336,10 +339,12 @@
       b.classList.toggle("active", b.dataset.tab === tabName);
     });
 
-    // Context-aware topbar: Date navigator on Diary/Stats, Search bar on Favorites/Profile
+    // Context-aware topbar: Date navigator on Diary/Stats, Search on Favorites/Profile, New Chat on Coach
     const showSearch = tabName === "favorites" || tabName === "goals";
-    el("dateNav")?.classList.toggle("hidden", showSearch);
+    const showNewChat = tabName === "coach";
+    el("dateNav")?.classList.toggle("hidden", showSearch || showNewChat);
     el("topbarSearchWrap")?.classList.toggle("hidden", !showSearch);
+    el("newCoachChatBtn")?.classList.toggle("hidden", !showNewChat);
     const searchInput = el("topbarSearchInput");
     if (searchInput) {
       searchInput.value = "";
@@ -1939,6 +1944,115 @@
     el("settingsEmptySearch")?.classList.toggle("hidden", anyVisible);
   }
 
+  // --- AI Coach Multi-turn Chat ---
+
+  function renderSimpleMarkdown(text) {
+    const safe = escapeHtml(text);
+    const lines = safe.split(/\r?\n/);
+    let html = "";
+    let inList = false;
+
+    const formatInline = (s) => s.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (/^[-*•]\s+/.test(line)) {
+        if (!inList) {
+          html += "<ul>";
+          inList = true;
+        }
+        html += `<li>${formatInline(line.replace(/^[-*•]\s+/, ""))}</li>`;
+      } else {
+        if (inList) {
+          html += "</ul>";
+          inList = false;
+        }
+        if (line) {
+          html += `<p>${formatInline(line)}</p>`;
+        }
+      }
+    }
+    if (inList) html += "</ul>";
+    return html || `<p>${formatInline(safe)}</p>`;
+  }
+
+  function appendCoachMessage(role, content, imgDataUrl = null) {
+    el("coachEmptyState")?.classList.add("hidden");
+    const box = el("coachMessages");
+    const div = document.createElement("div");
+    div.className = `coach-msg ${role}`;
+    if (role === "user") {
+      div.innerHTML =
+        (imgDataUrl ? `<img class="coach-msg-img" src="${imgDataUrl}" alt="Fotka" />` : "") +
+        `<div>${escapeHtml(content).replace(/\n/g, "<br>")}</div>`;
+    } else {
+      div.innerHTML = renderSimpleMarkdown(content);
+    }
+    box.appendChild(div);
+    div.scrollIntoView({ behavior: "smooth", block: "end" });
+    return div;
+  }
+
+  function clearCoachImage() {
+    coachImageFile = null;
+    if (el("coachImageInput")) el("coachImageInput").value = "";
+    if (el("coachImagePreview")) el("coachImagePreview").src = "";
+    el("coachImagePreviewWrap")?.classList.add("hidden");
+  }
+
+  function resetCoachChat() {
+    coachInteractionId = null;
+    clearCoachImage();
+    if (el("coachMessages")) el("coachMessages").innerHTML = "";
+    el("coachEmptyState")?.classList.remove("hidden");
+    showToast("Nová konverzace s koučem");
+  }
+
+  async function sendCoachMessage(overrideText = null) {
+    if (coachBusy) return;
+    const input = el("coachInput");
+    const text = (overrideText !== null ? overrideText : input.value).trim();
+    if (!text && !coachImageFile) return;
+
+    const imgFile = coachImageFile;
+    const imgPreviewUrl = imgFile ? el("coachImagePreview")?.src : null;
+
+    if (overrideText === null) input.value = "";
+    clearCoachImage();
+
+    appendCoachMessage("user", text || "Přiložená fotka", imgPreviewUrl);
+
+    const typingDiv = document.createElement("div");
+    typingDiv.className = "coach-msg assistant";
+    typingDiv.innerHTML = `<span class="coach-typing">⏳ Kouč analyzuje tvoje data…</span>`;
+    el("coachMessages").appendChild(typingDiv);
+    typingDiv.scrollIntoView({ behavior: "smooth", block: "end" });
+
+    coachBusy = true;
+    el("coachSendBtn").disabled = true;
+
+    try {
+      const fd = new FormData();
+      if (text) fd.append("message", text);
+      fd.append("target_date", currentDate);
+      if (coachInteractionId) fd.append("interaction_id", coachInteractionId);
+      if (imgFile) {
+        const compressed = await compressImageFile(imgFile, 1024, 0.8);
+        fd.append("image", compressed);
+      }
+
+      const res = await api("/api/coach/chat", { method: "POST", body: fd });
+      coachInteractionId = res.interaction_id;
+      typingDiv.innerHTML = renderSimpleMarkdown(res.reply);
+      typingDiv.scrollIntoView({ behavior: "smooth", block: "end" });
+    } catch (err) {
+      typingDiv.innerHTML = `<span style="color: var(--danger);">${escapeHtml(err.message)}</span>`;
+    } finally {
+      coachBusy = false;
+      el("coachSendBtn").disabled = false;
+    }
+  }
+
   // --- Wire Events ---
 
   el("prevDayBtn").addEventListener("click", () => setDate(shiftDate(currentDate, -1)));
@@ -2064,6 +2178,33 @@
   el("mealsContainer").addEventListener("click", handleMealsClick);
   el("favoritesList").addEventListener("click", handleRelogClick);
   el("recentList").addEventListener("click", handleRelogClick);
+
+  el("newCoachChatBtn")?.addEventListener("click", resetCoachChat);
+  el("coachForm")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    sendCoachMessage();
+  });
+  el("coachInput")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      sendCoachMessage();
+    }
+  });
+  el("coachImageInput")?.addEventListener("change", (e) => {
+    const file = e.target.files?.[0];
+    if (!file || !file.type.startsWith("image/")) return;
+    coachImageFile = file;
+    const reader = new FileReader();
+    reader.onload = () => {
+      el("coachImagePreview").src = reader.result;
+      el("coachImagePreviewWrap").classList.remove("hidden");
+    };
+    reader.readAsDataURL(file);
+  });
+  el("removeCoachImageBtn")?.addEventListener("click", clearCoachImage);
+  document.querySelectorAll("[data-coach-prompt]").forEach((btn) => {
+    btn.addEventListener("click", () => sendCoachMessage(btn.dataset.coachPrompt));
+  });
 
   el("goalsForm").addEventListener("submit", handleSaveGoals);
   el("calcTdeeBtn").addEventListener("click", calculateTdee);

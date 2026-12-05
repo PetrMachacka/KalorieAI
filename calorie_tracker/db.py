@@ -1108,6 +1108,91 @@ class CalorieDB:
             "goals_updated": goals_updated,
         }
 
+    def get_coach_context(self, user_id: int, target_date: date) -> dict[str, Any]:
+        """Build a compact snapshot of the user's diary, 14-day trends, weight, and favorites for the AI Coach."""
+        user = self.get_user_by_id(user_id)
+        today = self.get_daily_summary(target_date, user_id=user_id)
+        stats_14d = self.get_weekly_stats(target_date, days=14, user_id=user_id)
+        weight_30d = self.get_weight_history(target_date, days=30, user_id=user_id)
+        favorites = self.get_favorites(user_id=user_id)[:12]
+
+        logged_days = [d for d in stats_14d["days"] if d["meal_count"] > 0]
+        n = len(logged_days)
+        avg_14d = (
+            {
+                "logged_days": n,
+                "kcal": round(sum(d["kcal"] for d in logged_days) / n, 1),
+                "protein_g": round(sum(d["protein_g"] for d in logged_days) / n, 1),
+                "carbs_g": round(sum(d["carbs_g"] for d in logged_days) / n, 1),
+                "sugar_g": round(sum(d["sugar_g"] for d in logged_days) / n, 1),
+                "fat_g": round(sum(d["fat_g"] for d in logged_days) / n, 1),
+                "saturated_fat_g": round(sum(d["saturated_fat_g"] for d in logged_days) / n, 1),
+                "fiber_g": round(sum(d["fiber_g"] for d in logged_days) / n, 1),
+                "salt_g": round(sum(d["salt_g"] for d in logged_days) / n, 2),
+            }
+            if n > 0
+            else {"logged_days": 0}
+        )
+
+        return {
+            "today_date": target_date.isoformat(),
+            "day_mode": today["day_mode"],
+            "today_goals": today["goals"],
+            "today_totals": today["totals"],
+            "today_remaining": today["remaining"],
+            "today_meals": [
+                {
+                    "slot": m["meal_type"],
+                    "name": m["meal_name"],
+                    "kcal": m["total_kcal"],
+                    "P": m["total_protein_g"],
+                    "C": m["total_carbs_g"],
+                    "sugar": m["total_sugar_g"],
+                    "F": m["total_fat_g"],
+                    "sat_fat": m["total_saturated_fat_g"],
+                    "fiber": m["total_fiber_g"],
+                }
+                for m in today["meals"]
+            ],
+            "today_habits": {
+                "water_ml": today["habits"]["water_ml"],
+                "water_goal_ml": today["habits"]["water_goal_ml"],
+                "checked_supplements": today["habits"]["checked"],
+                "all_supplements": today["habits"]["supplements"],
+            },
+            "last_14_days_averages": avg_14d,
+            "last_14_days_daily": [
+                {
+                    "date": d["logged_date"],
+                    "kcal": d["kcal"],
+                    "P": d["protein_g"],
+                    "C": d["carbs_g"],
+                    "sugar": d["sugar_g"],
+                    "F": d["fat_g"],
+                    "sat_fat": d["saturated_fat_g"],
+                    "fiber": d["fiber_g"],
+                }
+                for d in logged_days
+            ],
+            "weight_30d": {
+                "latest": weight_30d["latest"],
+                "delta_kg": weight_30d["delta_kg"],
+                "recent": weight_30d["entries"][-10:],
+            },
+            "goal_presets": self.get_all_goal_presets(user_id=user_id),
+            "tdee_profile": user.get("tdee_profile") if user else None,
+            "favorite_meals": [
+                {
+                    "name": f["meal_name"],
+                    "kcal": f["total_kcal"],
+                    "P": f["total_protein_g"],
+                    "C": f["total_carbs_g"],
+                    "F": f["total_fat_g"],
+                }
+                for f in favorites
+            ],
+        }
+
     def get_favorites(self, user_id: int = 1) -> list[dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(

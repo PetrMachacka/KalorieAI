@@ -447,6 +447,57 @@ async def refine_meal(payload: RefineRequest, user: dict[str, Any] = Depends(req
     }
 
 
+@app.post("/api/coach/chat")
+async def coach_chat(
+    message: Optional[str] = Form(default=None),
+    target_date: Optional[date] = Form(default=None),
+    interaction_id: Optional[str] = Form(default=None),
+    image: Optional[UploadFile] = File(default=None),
+    user: dict[str, Any] = Depends(require_user),
+):
+    clean_msg = (message or "").strip()
+    image_bytes: Optional[bytes] = None
+    mime_type = "image/jpeg"
+
+    if image is not None and image.filename:
+        image_bytes = await image.read()
+        if len(image_bytes) > 15 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Obrázek je příliš velký (max 15 MB).")
+        if image.content_type and image.content_type.startswith("image/"):
+            mime_type = image.content_type
+
+    if not clean_msg and not image_bytes:
+        raise HTTPException(status_code=400, detail="Napiš dotaz nebo přilož fotku.")
+
+    day = target_date or date.today()
+    context_data = db.get_coach_context(user["id"], day)
+    analyzer = _get_analyzer_for_user(user)
+    raw_model = user.get("accurate_model") or "gemini-3.6-flash"
+    user_accurate_model = raw_model if raw_model in ALLOWED_ACCURATE_MODELS else "gemini-3.6-flash"
+
+    t0 = time.monotonic()
+    try:
+        reply, new_interaction_id, actual_model = await run_in_threadpool(
+            analyzer.coach_chat,
+            message=clean_msg,
+            context_data=context_data,
+            previous_interaction_id=(interaction_id or "").strip() or None,
+            image_bytes=image_bytes,
+            image_mime_type=mime_type,
+            accurate_model_override=user_accurate_model,
+        )
+    except Exception as exc:
+        logger.exception("Coach chat failed after %.1fs", time.monotonic() - t0)
+        raise HTTPException(status_code=502, detail=f"Chyba AI Kouče: {exc}") from exc
+
+    logger.info("Coach reply in %.1fs (user=%s, model=%s)", time.monotonic() - t0, user["username"], actual_model)
+    return {
+        "reply": reply,
+        "interaction_id": new_interaction_id,
+        "model": actual_model,
+    }
+
+
 @app.get("/api/barcode/{code}")
 async def lookup_barcode(code: str, user: dict[str, Any] = Depends(require_user)):
     try:

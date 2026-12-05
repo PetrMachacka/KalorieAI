@@ -14,7 +14,7 @@
   <link rel="manifest" href="/static/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=27" />
+  <link rel="stylesheet" href="/static/styles.css?v=28" />
 </head>
 <body>
   <div class="app-shell">
@@ -46,6 +46,9 @@
         />
         <button type="button" class="icon-btn search-clear-btn hidden" id="topbarSearchClear" title="Vymazat">✕</button>
       </div>
+      <button type="button" class="btn btn-secondary btn-sm hidden" id="newCoachChatBtn">
+        Nový chat
+      </button>
     </header>
 
     <!-- Main Content -->
@@ -355,6 +358,56 @@
           <h2>Nedávná jídla</h2>
           <div id="recentList" class="saved-list"></div>
         </div>
+      </section>
+
+      <!-- TAB 2.5: AI COACH CHAT -->
+      <section id="tab-coach" class="tab-panel coach-panel">
+        <div id="coachEmptyState" class="card coach-welcome">
+          <div class="coach-welcome-head">
+            <span class="settings-icon">
+              <svg class="ico" viewBox="0 0 24 24"><path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3Z"/><path d="M18 15l.9 2.1L21 18l-2.1.9L18 21l-.9-2.1L15 18l2.1-.9L18 15Z"/></svg>
+            </span>
+            <div>
+              <h2>AI Nutriční kouč</h2>
+              <p class="muted small">Vidí tvoje dnešní makra, 14denní trend, vývoj váhy i oblíbená jídla.</p>
+            </div>
+          </div>
+          <div class="coach-quick-grid">
+            <button type="button" class="coach-quick-btn" data-coach-prompt="Co si mám dát dnes k jídlu, abych rozumně doplnil zbývající kalorie a makra?">
+              Co si dát do zbývajících maker?
+            </button>
+            <button type="button" class="coach-quick-btn" data-coach-prompt="Zhodnoť prosím můj jídelníček za poslední týden až 14 dní — co dělám dobře a co bych měl zlepšit?">
+              Zhodnoť můj poslední týden
+            </button>
+            <button type="button" class="coach-quick-btn" data-coach-prompt="Kde mi podle mých dat nejvíc utíkají cukry, nasycené tuky nebo kde mi chybí vláknina?">
+              Cukry, nas. tuky & vláknina
+            </button>
+            <button type="button" class="coach-quick-btn" data-coach-prompt="Sedí můj průměrný příjem kalorií k mému vývoji váhy a cíli? Měl bych něco upravit?">
+              Sedí příjem k vývoji váhy?
+            </button>
+          </div>
+        </div>
+
+        <div id="coachMessages" class="coach-messages"></div>
+
+        <form id="coachForm" class="card coach-composer">
+          <div id="coachImagePreviewWrap" class="image-preview-wrap hidden" style="margin-bottom: 8px;">
+            <img id="coachImagePreview" alt="Přiložená fotka" style="max-height: 110px;" />
+            <button type="button" class="remove-img-btn" id="removeCoachImageBtn" title="Odebrat fotku">✕</button>
+          </div>
+          <div class="coach-input-row">
+            <label class="icon-btn coach-photo-btn" title="Přiložit fotku (např. lednice nebo jídelní lístek)">
+              <svg class="ico" viewBox="0 0 24 24"><path d="M4 7h3l2-2h6l2 2h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13" r="3.5"/></svg>
+              <input type="file" id="coachImageInput" accept="image/*" hidden />
+            </label>
+            <textarea
+              id="coachInput"
+              rows="1"
+              placeholder="Zeptej se kouče (např. co uvařit k večeři)..."
+            ></textarea>
+            <button type="submit" class="btn btn-primary btn-sm" id="coachSendBtn">Poslat</button>
+          </div>
+        </form>
       </section>
 
       <!-- TAB 3: WEEKLY STATS & WEIGHT -->
@@ -687,6 +740,10 @@
         <svg class="ico" viewBox="0 0 24 24"><path d="m12 3 2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.8 6.2 20.9l1.1-6.5-4.7-4.6 6.5-.9L12 3Z"/></svg>
         <small>Oblíbené</small>
       </button>
+      <button class="nav-item" data-tab="coach">
+        <svg class="ico" viewBox="0 0 24 24"><path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3Z"/><path d="M18 15l.9 2.1L21 18l-2.1.9L18 21l-.9-2.1L15 18l2.1-.9L18 15Z"/></svg>
+        <small>Kouč</small>
+      </button>
       <button class="nav-item" data-tab="stats">
         <svg class="ico" viewBox="0 0 24 24"><path d="M4 20h16M7 16v-5M12 16V8M17 16v-3"/></svg>
         <small>Přehled</small>
@@ -773,6 +830,6 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js?v=27"></script>
+  <script src="/static/app.js?v=28"></script>
 </body>
 </html>
