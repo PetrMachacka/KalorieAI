@@ -121,6 +121,7 @@ class CalorieDB:
                     "accurate_model": "TEXT NOT NULL DEFAULT 'gemini-3.6-flash'",
                     "water_goal_ml": f"INTEGER NOT NULL DEFAULT {DEFAULT_WATER_GOAL_ML}",
                     "supplements_json": f"TEXT NOT NULL DEFAULT '{json.dumps(DEFAULT_SUPPLEMENTS, ensure_ascii=False)}'",
+                    "tdee_profile_json": "TEXT",
                 },
             )
             self._ensure_columns(
@@ -245,6 +246,11 @@ class CalorieDB:
             supplements = json.loads(raw_supps) if raw_supps else list(DEFAULT_SUPPLEMENTS)
         except Exception:
             supplements = list(DEFAULT_SUPPLEMENTS)
+        raw_tdee = row["tdee_profile_json"] if "tdee_profile_json" in row.keys() else None
+        try:
+            tdee_profile = json.loads(raw_tdee) if raw_tdee else None
+        except Exception:
+            tdee_profile = None
         return {
             "id": row["id"],
             "username": row["username"],
@@ -254,6 +260,7 @@ class CalorieDB:
             "accurate_model": row["accurate_model"] or "gemini-3.6-flash",
             "water_goal_ml": int(row["water_goal_ml"] or DEFAULT_WATER_GOAL_ML),
             "supplements": supplements,
+            "tdee_profile": tdee_profile,
             "created_at": row["created_at"],
         }
 
@@ -339,6 +346,23 @@ class CalorieDB:
             conn.execute(
                 "UPDATE users SET water_goal_ml = ?, supplements_json = ? WHERE id = ?",
                 (new_water, json.dumps(new_supps, ensure_ascii=False), user_id),
+            )
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+            return self._row_to_user_dict(row) if row else None
+
+    def set_user_tdee_profile(self, user_id: int, profile: dict[str, Any]) -> Optional[dict[str, Any]]:
+        clean = {
+            "sex": "female" if profile.get("sex") == "female" else "male",
+            "age": max(14, min(100, int(profile.get("age") or 28))),
+            "height_cm": max(120, min(230, int(profile.get("height_cm") or 180))),
+            "weight_kg": round(max(35.0, min(250.0, float(profile.get("weight_kg") or 80))), 1),
+            "activity": str(profile.get("activity") or "1.55"),
+            "goal_delta": str(profile.get("goal_delta") or "0"),
+        }
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE users SET tdee_profile_json = ? WHERE id = ?",
+                (json.dumps(clean, ensure_ascii=False), user_id),
             )
             row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
             return self._row_to_user_dict(row) if row else None

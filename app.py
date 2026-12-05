@@ -100,6 +100,7 @@ def _public_user(user: dict[str, Any]) -> dict[str, Any]:
         "accurate_model": safe_model,
         "water_goal_ml": int(user.get("water_goal_ml") or 2500),
         "supplements": user.get("supplements") or [],
+        "tdee_profile": user.get("tdee_profile"),
     }
 
 
@@ -180,6 +181,7 @@ class PreferencesUpdateRequest(BaseModel):
     accurate_model: Optional[str] = None
     water_goal_ml: Optional[int] = Field(default=None, ge=500, le=10000)
     supplements: Optional[list[str]] = None
+    tdee_profile: Optional[dict[str, Any]] = None
 
 
 class HabitsUpdateRequest(BaseModel):
@@ -322,6 +324,8 @@ def update_preferences(payload: PreferencesUpdateRequest, user: dict[str, Any] =
             water_goal_ml=payload.water_goal_ml,
             supplements=payload.supplements,
         )
+    if payload.tdee_profile is not None:
+        updated = db.set_user_tdee_profile(user["id"], payload.tdee_profile)
     return {"user": _public_user(updated)}
 
 

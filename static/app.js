@@ -162,6 +162,15 @@
     if (el("supplementsConfigInput")) {
       el("supplementsConfigInput").value = (currentUser.supplements || []).join(", ");
     }
+    if (currentUser.tdee_profile) {
+      const tp = currentUser.tdee_profile;
+      if (el("calcSex")) el("calcSex").value = tp.sex || "male";
+      if (el("calcAge")) el("calcAge").value = tp.age ?? 28;
+      if (el("calcHeight")) el("calcHeight").value = tp.height_cm ?? 180;
+      if (el("calcWeight")) el("calcWeight").value = tp.weight_kg ?? 80;
+      if (el("calcActivity")) el("calcActivity").value = String(tp.activity ?? "1.55");
+      if (el("calcGoalMode")) el("calcGoalMode").value = String(tp.goal_delta ?? "0");
+    }
   }
 
   async function handleAuthSubmit(e) {
@@ -1689,7 +1698,7 @@
     }
   }
 
-  function calculateTdee() {
+  async function calculateTdee() {
     const sex = el("calcSex").value;
     const age = Number(el("calcAge").value) || 28;
     const height = Number(el("calcHeight").value) || 180;
@@ -1717,7 +1726,28 @@
     el("goalSatFat").value = satFat;
     el("goalFiber").value = fiber;
     el("goalSalt").value = "5.0";
-    showToast(`Spočítáno: ${targetKcal} kcal — klikni na Uložit cíle`);
+
+    // Persist TDEE calculator inputs on the user's account so they stay synced across devices
+    try {
+      const res = await api("/api/account/preferences", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tdee_profile: {
+            sex,
+            age,
+            height_cm: height,
+            weight_kg: weight,
+            activity: el("calcActivity").value,
+            goal_delta: el("calcGoalMode").value,
+          },
+        }),
+      });
+      currentUser = res.user;
+    } catch {
+      // non-fatal
+    }
+    showToast(`Spočítáno: ${targetKcal} kcal (parametry uloženy) — klikni na Uložit cíle`);
   }
 
   // --- PWA Install Button (Profile tab) ---
