@@ -19,7 +19,7 @@ from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -496,6 +496,58 @@ async def coach_chat(
         "interaction_id": new_interaction_id,
         "model": actual_model,
     }
+
+
+@app.post("/api/coach/stream")
+async def coach_chat_stream_endpoint(
+    message: Optional[str] = Form(default=None),
+    target_date: Optional[date] = Form(default=None),
+    interaction_id: Optional[str] = Form(default=None),
+    image: Optional[UploadFile] = File(default=None),
+    user: dict[str, Any] = Depends(require_user),
+):
+    clean_msg = (message or "").strip()
+    image_bytes: Optional[bytes] = None
+    mime_type = "image/jpeg"
+
+    if image is not None and image.filename:
+        image_bytes = await image.read()
+        if len(image_bytes) > 15 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Obrázek je příliš velký (max 15 MB).")
+        if image.content_type and image.content_type.startswith("image/"):
+            mime_type = image.content_type
+
+    if not clean_msg and not image_bytes:
+        raise HTTPException(status_code=400, detail="Napiš dotaz nebo přilož fotku.")
+
+    day = target_date or date.today()
+    context_data = db.get_coach_context(user["id"], day)
+    analyzer = _get_analyzer_for_user(user)
+    raw_model = user.get("accurate_model") or "gemini-3.6-flash"
+    user_accurate_model = raw_model if raw_model in ALLOWED_ACCURATE_MODELS else "gemini-3.6-flash"
+
+    def event_generator():
+        try:
+            for item in analyzer.coach_chat_stream(
+                message=clean_msg,
+                context_data=context_data,
+                previous_interaction_id=(interaction_id or "").strip() or None,
+                image_bytes=image_bytes,
+                image_mime_type=mime_type,
+                accurate_model_override=user_accurate_model,
+            ):
+                yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n"
+        except Exception as exc:
+            yield f"data: {json.dumps({'type': 'error', 'detail': f'Chyba AI Kouče: {exc}'}, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @app.get("/api/barcode/{code}")

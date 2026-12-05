@@ -124,10 +124,11 @@ class MealAnalyzer:
         )
         self.timeout_seconds = float(os.getenv("GEMINI_TIMEOUT_SECONDS", str(timeout_seconds)))
         self.client = self._new_client()
+        self._last_call_ts: float = 0.0
         self._response_format: dict[str, Any] = {
             "type": "text",
             "mime_type": "application/json",
-            "schema": COMPACT_MEAL_JSON_SCHEMA,
+            "schema": MealAnalysis.model_json_schema() if False else COMPACT_MEAL_JSON_SCHEMA,
         }
 
     def _new_client(self) -> genai.Client:
@@ -151,6 +152,13 @@ class MealAnalyzer:
             return MODE_PRESETS["accurate"]
         return self.model, self.thinking_level
 
+    def _ensure_fresh_client(self) -> None:
+        """Reset cached HTTP client if idle >45s to avoid stale Railway keep-alive sockets."""
+        now = time.monotonic()
+        if self._last_call_ts > 0 and (now - self._last_call_ts) > 45.0:
+            self._reset_client()
+        self._last_call_ts = now
+
     def _call_resilient(
         self,
         *,
@@ -160,6 +168,7 @@ class MealAnalyzer:
         **kwargs: Any,
     ) -> tuple[Any, str, bool]:
         """Execute interactions.create with numeric wall-clock timeout, fresh-socket retry, and fallback."""
+        self._ensure_fresh_client()
         attempts: list[tuple[str, str, float, bool]] = [
             (model_name, thinking_level, self.timeout_seconds, False),
             (model_name, thinking_level, self.timeout_seconds, False),
@@ -348,3 +357,93 @@ class MealAnalyzer:
         if not reply:
             raise RuntimeError("AI Kouč vrátil prázdnou odpověď.")
         return reply, interaction.id, actual_model
+
+    def coach_chat_stream(
+        self,
+        *,
+        message: str,
+        context_data: dict[str, Any],
+        previous_interaction_id: Optional[str] = None,
+        image_bytes: Optional[bytes] = None,
+        image_mime_type: str = "image/jpeg",
+        accurate_model_override: Optional[str] = None,
+    ):
+        """Yield incremental SSE events ({type: 'delta'|'done'|'error', ...}) for real-time coach replies."""
+        import json
+
+        self._ensure_fresh_client()
+        model_name, thinking_level = self.resolve_model_config("accurate", accurate_model_override)
+        system_instruction = COACH_SYSTEM_TEMPLATE.format(
+            context_json=json.dumps(context_data, ensure_ascii=False)
+        )
+
+        if image_bytes is not None:
+            input_payload: Any = [
+                {
+                    "type": "text",
+                    "text": message.strip()
+                    or "Podívej se na tento obrázek a poraď mi podle mých dnešních maker.",
+                },
+                _image_bytes_as_content(image_bytes, image_mime_type),
+            ]
+        else:
+            input_payload = message.strip()
+
+        call_kwargs: dict[str, Any] = {
+            "model": model_name,
+            "system_instruction": system_instruction,
+            "input": input_payload,
+            "generation_config": {"thinking_level": thinking_level},
+            "stream": True,
+            "timeout": 45.0,
+            "automatic_continuation": False,
+        }
+        if previous_interaction_id:
+            call_kwargs["previous_interaction_id"] = previous_interaction_id
+
+        t0 = time.monotonic()
+        final_interaction_id = previous_interaction_id
+        emitted_any = False
+
+        try:
+            stream = self.client.interactions.create(**call_kwargs)
+            for event in stream:
+                etype = getattr(event, "event_type", None)
+                if etype == "interaction.created":
+                    inter = getattr(event, "interaction", None)
+                    if inter and getattr(inter, "id", None):
+                        final_interaction_id = inter.id
+                elif etype == "step.delta":
+                    delta = getattr(event, "delta", None)
+                    if delta and getattr(delta, "type", None) == "text":
+                        chunk = getattr(delta, "text", "")
+                        if chunk:
+                            emitted_any = True
+                            yield {"type": "delta", "text": chunk}
+                elif etype == "interaction.completed":
+                    inter = getattr(event, "interaction", None)
+                    if inter and getattr(inter, "id", None):
+                        final_interaction_id = inter.id
+            logger.info("Coach stream completed in %.1fs (model=%s)", time.monotonic() - t0, model_name)
+            yield {
+                "type": "done",
+                "interaction_id": final_interaction_id,
+                "model": model_name,
+            }
+        except Exception as exc:
+            self._reset_client()
+            logger.warning("Coach stream failed after %.1fs: %s", time.monotonic() - t0, exc)
+            if not emitted_any:
+                # Fallback cleanly to non-streaming resilient call (including Flash-Lite fallback)
+                reply, new_id, actual_model = self.coach_chat(
+                    message=message,
+                    context_data=context_data,
+                    previous_interaction_id=previous_interaction_id,
+                    image_bytes=image_bytes,
+                    image_mime_type=image_mime_type,
+                    accurate_model_override=accurate_model_override,
+                )
+                yield {"type": "delta", "text": reply}
+                yield {"type": "done", "interaction_id": new_id, "model": actual_model}
+            else:
+                yield {"type": "error", "detail": str(exc)}

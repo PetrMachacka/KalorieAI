@@ -2045,10 +2045,52 @@
         fd.append("image", compressed);
       }
 
-      const res = await api("/api/coach/chat", { method: "POST", body: fd });
-      coachInteractionId = res.interaction_id;
-      typingDiv.innerHTML = renderSimpleMarkdown(res.reply);
-      typingDiv.scrollIntoView({ behavior: "smooth", block: "end" });
+      const res = await fetch("/api/coach/stream", { method: "POST", body: fd });
+      if (res.status === 401) {
+        showAuthOverlay();
+        throw new Error("Vyžadováno přihlášení.");
+      }
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.detail || `Chyba serveru (${res.status})`);
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buffer = "";
+      let fullReply = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const parts = buffer.split("\n\n");
+        buffer = parts.pop() || "";
+
+        for (const block of parts) {
+          const line = block.trim();
+          if (!line.startsWith("data:")) continue;
+          let evt;
+          try {
+            evt = JSON.parse(line.slice(5).trim());
+          } catch {
+            continue;
+          }
+          if (evt.type === "delta" && evt.text) {
+            fullReply += evt.text;
+            typingDiv.innerHTML = renderSimpleMarkdown(fullReply);
+            typingDiv.scrollIntoView({ behavior: "auto", block: "end" });
+          } else if (evt.type === "done") {
+            if (evt.interaction_id) coachInteractionId = evt.interaction_id;
+          } else if (evt.type === "error") {
+            throw new Error(evt.detail || "Chyba streamování odpovědi.");
+          }
+        }
+      }
+
+      if (!fullReply.trim()) {
+        throw new Error("AI Kouč vrátil prázdnou odpověď.");
+      }
     } catch (err) {
       typingDiv.innerHTML = `<span style="color: var(--danger);">${escapeHtml(err.message)}</span>`;
     } finally {
