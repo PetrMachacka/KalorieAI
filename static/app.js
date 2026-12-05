@@ -2017,7 +2017,11 @@
     const imgFile = coachImageFile;
     const imgPreviewUrl = imgFile ? el("coachImagePreview")?.src : null;
 
-    if (overrideText === null) input.value = "";
+    if (overrideText === null) {
+      input.value = "";
+      input.style.height = "42px";
+      input.style.overflowY = "hidden";
+    }
     clearCoachImage();
 
     appendCoachMessage("user", text || "Přiložená fotka", imgPreviewUrl);
@@ -2183,6 +2187,13 @@
   el("coachForm")?.addEventListener("submit", (e) => {
     e.preventDefault();
     sendCoachMessage();
+  });
+  el("coachInput")?.addEventListener("input", (e) => {
+    const ta = e.target;
+    ta.style.height = "42px";
+    const nextH = Math.min(ta.scrollHeight, 120);
+    ta.style.height = `${Math.max(42, nextH)}px`;
+    ta.style.overflowY = ta.scrollHeight > 120 ? "auto" : "hidden";
   });
   el("coachInput")?.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
