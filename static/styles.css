@@ -313,6 +313,91 @@ body {
 .progress-fill.protein { background: var(--protein); }
 .progress-fill.carbs { background: var(--carbs); }
 .progress-fill.fat { background: var(--fat); }
+.progress-fill.sugar { background: #fb923c; }
+.progress-fill.sat-fat { background: #e879f9; }
+.progress-fill.over-limit { background: var(--danger); }
+
+.sub-macro {
+  margin-top: 7px;
+  padding-left: 2px;
+}
+
+.sub-macro-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.72rem;
+  color: var(--muted);
+  margin-bottom: 3px;
+}
+
+.sub-macro-head span:last-child {
+  color: #cbd5e1;
+  font-weight: 600;
+}
+
+.progress-track-sm {
+  height: 5px;
+}
+
+.summary-details-footer {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.micro-pills {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.micro-pill {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 0.78rem;
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.micro-pill.over-limit {
+  border-color: rgba(239, 68, 68, 0.5);
+  color: #fca5a5;
+}
+
+.detail-toggle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+body.hide-details .detail-only {
+  display: none !important;
+}
+
+.review-item-nums-secondary {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.07);
+}
+
+.meal-entry-micros {
+  font-size: 0.75rem;
+  color: var(--muted);
+  margin-top: 2px;
+}
 
 /* Forms & Buttons */
 textarea,

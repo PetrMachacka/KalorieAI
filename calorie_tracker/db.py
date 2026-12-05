@@ -26,6 +26,13 @@ class CalorieDB:
         conn.row_factory = sqlite3.Row
         return conn
 
+    @staticmethod
+    def _ensure_columns(conn: sqlite3.Connection, table: str, columns: dict[str, str]) -> None:
+        existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        for col_name, col_def in columns.items():
+            if col_name not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}")
+
     def init_db(self) -> None:
         with self._connect() as conn:
             conn.executescript(
@@ -35,8 +42,11 @@ class CalorieDB:
                     daily_kcal REAL NOT NULL DEFAULT 2200,
                     protein_g REAL NOT NULL DEFAULT 140,
                     carbs_g REAL NOT NULL DEFAULT 240,
+                    sugar_g REAL NOT NULL DEFAULT 50,
                     fat_g REAL NOT NULL DEFAULT 70,
-                    fiber_g REAL NOT NULL DEFAULT 30
+                    saturated_fat_g REAL NOT NULL DEFAULT 20,
+                    fiber_g REAL NOT NULL DEFAULT 30,
+                    salt_g REAL NOT NULL DEFAULT 5
                 );
 
                 INSERT OR IGNORE INTO user_goals (id, daily_kcal, protein_g, carbs_g, fat_g, fiber_g)
@@ -56,13 +66,35 @@ class CalorieDB:
                     total_kcal REAL NOT NULL,
                     total_protein_g REAL NOT NULL,
                     total_carbs_g REAL NOT NULL,
+                    total_sugar_g REAL NOT NULL DEFAULT 0,
                     total_fat_g REAL NOT NULL,
-                    total_fiber_g REAL NOT NULL
+                    total_saturated_fat_g REAL NOT NULL DEFAULT 0,
+                    total_fiber_g REAL NOT NULL,
+                    total_salt_g REAL NOT NULL DEFAULT 0
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_meal_logs_date ON meal_logs (logged_date);
                 CREATE INDEX IF NOT EXISTS idx_meal_logs_fav ON meal_logs (is_favorite);
                 """
+            )
+            # Safe additive migrations for databases created before detailed nutrients were added
+            self._ensure_columns(
+                conn,
+                "user_goals",
+                {
+                    "sugar_g": "REAL NOT NULL DEFAULT 50",
+                    "saturated_fat_g": "REAL NOT NULL DEFAULT 20",
+                    "salt_g": "REAL NOT NULL DEFAULT 5",
+                },
+            )
+            self._ensure_columns(
+                conn,
+                "meal_logs",
+                {
+                    "total_sugar_g": "REAL NOT NULL DEFAULT 0",
+                    "total_saturated_fat_g": "REAL NOT NULL DEFAULT 0",
+                    "total_salt_g": "REAL NOT NULL DEFAULT 0",
+                },
             )
 
     @staticmethod
@@ -71,8 +103,11 @@ class CalorieDB:
             "total_kcal": round(sum(i.kcal for i in items), 1),
             "total_protein_g": round(sum(i.protein_g for i in items), 1),
             "total_carbs_g": round(sum(i.carbs_g for i in items), 1),
+            "total_sugar_g": round(sum(i.sugar_g for i in items), 1),
             "total_fat_g": round(sum(i.fat_g for i in items), 1),
+            "total_saturated_fat_g": round(sum(i.saturated_fat_g for i in items), 1),
             "total_fiber_g": round(sum(i.fiber_g for i in items), 1),
+            "total_salt_g": round(sum(i.salt_g for i in items), 2),
         }
 
     @staticmethod
@@ -91,8 +126,11 @@ class CalorieDB:
             "total_kcal": row["total_kcal"],
             "total_protein_g": row["total_protein_g"],
             "total_carbs_g": row["total_carbs_g"],
+            "total_sugar_g": row["total_sugar_g"],
             "total_fat_g": row["total_fat_g"],
+            "total_saturated_fat_g": row["total_saturated_fat_g"],
             "total_fiber_g": row["total_fiber_g"],
+            "total_salt_g": row["total_salt_g"],
         }
 
     # --- Goals ---
@@ -104,8 +142,11 @@ class CalorieDB:
                 daily_kcal=row["daily_kcal"],
                 protein_g=row["protein_g"],
                 carbs_g=row["carbs_g"],
+                sugar_g=row["sugar_g"],
                 fat_g=row["fat_g"],
+                saturated_fat_g=row["saturated_fat_g"],
                 fiber_g=row["fiber_g"],
+                salt_g=row["salt_g"],
             )
 
     def update_goals(self, goals: UserGoals) -> UserGoals:
@@ -113,15 +154,19 @@ class CalorieDB:
             conn.execute(
                 """
                 UPDATE user_goals
-                SET daily_kcal = ?, protein_g = ?, carbs_g = ?, fat_g = ?, fiber_g = ?
+                SET daily_kcal = ?, protein_g = ?, carbs_g = ?, sugar_g = ?,
+                    fat_g = ?, saturated_fat_g = ?, fiber_g = ?, salt_g = ?
                 WHERE id = 1
                 """,
                 (
                     goals.daily_kcal,
                     goals.protein_g,
                     goals.carbs_g,
+                    goals.sugar_g,
                     goals.fat_g,
+                    goals.saturated_fat_g,
                     goals.fiber_g,
+                    goals.salt_g,
                 ),
             )
         return self.get_goals()
@@ -138,9 +183,10 @@ class CalorieDB:
                 INSERT INTO meal_logs (
                     logged_date, logged_at, meal_type, meal_name,
                     items_json, assumptions_json, notes, is_favorite, interaction_id,
-                    total_kcal, total_protein_g, total_carbs_g, total_fat_g, total_fiber_g
+                    total_kcal, total_protein_g, total_carbs_g, total_sugar_g,
+                    total_fat_g, total_saturated_fat_g, total_fiber_g, total_salt_g
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     meal.logged_date.isoformat(),
@@ -155,8 +201,11 @@ class CalorieDB:
                     totals["total_kcal"],
                     totals["total_protein_g"],
                     totals["total_carbs_g"],
+                    totals["total_sugar_g"],
                     totals["total_fat_g"],
+                    totals["total_saturated_fat_g"],
                     totals["total_fiber_g"],
+                    totals["total_salt_g"],
                 ),
             )
             meal_id = cur.lastrowid
@@ -197,8 +246,8 @@ class CalorieDB:
                 UPDATE meal_logs
                 SET logged_date = ?, meal_type = ?, meal_name = ?,
                     items_json = ?, assumptions_json = ?, notes = ?,
-                    total_kcal = ?, total_protein_g = ?, total_carbs_g = ?,
-                    total_fat_g = ?, total_fiber_g = ?
+                    total_kcal = ?, total_protein_g = ?, total_carbs_g = ?, total_sugar_g = ?,
+                    total_fat_g = ?, total_saturated_fat_g = ?, total_fiber_g = ?, total_salt_g = ?
                 WHERE id = ?
                 """,
                 (
@@ -211,8 +260,11 @@ class CalorieDB:
                     totals["total_kcal"],
                     totals["total_protein_g"],
                     totals["total_carbs_g"],
+                    totals["total_sugar_g"],
                     totals["total_fat_g"],
+                    totals["total_saturated_fat_g"],
                     totals["total_fiber_g"],
+                    totals["total_salt_g"],
                     meal_id,
                 ),
             )
@@ -275,15 +327,21 @@ class CalorieDB:
             "kcal": round(sum(m["total_kcal"] for m in meals), 1),
             "protein_g": round(sum(m["total_protein_g"] for m in meals), 1),
             "carbs_g": round(sum(m["total_carbs_g"] for m in meals), 1),
+            "sugar_g": round(sum(m["total_sugar_g"] for m in meals), 1),
             "fat_g": round(sum(m["total_fat_g"] for m in meals), 1),
+            "saturated_fat_g": round(sum(m["total_saturated_fat_g"] for m in meals), 1),
             "fiber_g": round(sum(m["total_fiber_g"] for m in meals), 1),
+            "salt_g": round(sum(m["total_salt_g"] for m in meals), 2),
         }
         remaining = {
             "kcal": round(goals.daily_kcal - totals["kcal"], 1),
             "protein_g": round(goals.protein_g - totals["protein_g"], 1),
             "carbs_g": round(goals.carbs_g - totals["carbs_g"], 1),
+            "sugar_g": round(goals.sugar_g - totals["sugar_g"], 1),
             "fat_g": round(goals.fat_g - totals["fat_g"], 1),
+            "saturated_fat_g": round(goals.saturated_fat_g - totals["saturated_fat_g"], 1),
             "fiber_g": round(goals.fiber_g - totals["fiber_g"], 1),
+            "salt_g": round(goals.salt_g - totals["salt_g"], 2),
         }
         return {
             "date": target_date.isoformat(),
@@ -319,8 +377,11 @@ class CalorieDB:
                     ROUND(SUM(total_kcal), 1) AS kcal,
                     ROUND(SUM(total_protein_g), 1) AS protein_g,
                     ROUND(SUM(total_carbs_g), 1) AS carbs_g,
+                    ROUND(SUM(total_sugar_g), 1) AS sugar_g,
                     ROUND(SUM(total_fat_g), 1) AS fat_g,
+                    ROUND(SUM(total_saturated_fat_g), 1) AS saturated_fat_g,
                     ROUND(SUM(total_fiber_g), 1) AS fiber_g,
+                    ROUND(SUM(total_salt_g), 2) AS salt_g,
                     COUNT(*) AS meal_count
                 FROM meal_logs
                 WHERE logged_date BETWEEN ? AND ?
@@ -341,8 +402,11 @@ class CalorieDB:
                     "kcal": 0.0,
                     "protein_g": 0.0,
                     "carbs_g": 0.0,
+                    "sugar_g": 0.0,
                     "fat_g": 0.0,
+                    "saturated_fat_g": 0.0,
                     "fiber_g": 0.0,
+                    "salt_g": 0.0,
                     "meal_count": 0,
                 },
             )

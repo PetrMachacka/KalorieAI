@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 MealType = Literal["breakfast", "morning_snack", "lunch", "afternoon_snack", "dinner", "evening_snack"]
@@ -24,22 +24,32 @@ class FoodItem(BaseModel):
     )
     kcal: float = Field(ge=0, description="Estimated energy in kilocalories (kcal) for this portion.")
     protein_g: float = Field(ge=0, description="Protein in grams for this portion.")
-    carbs_g: float = Field(ge=0, description="Carbohydrates in grams for this portion.")
-    fat_g: float = Field(ge=0, description="Fat in grams for this portion.")
-    fiber_g: float = Field(ge=0, description="Dietary fiber in grams for this portion.")
-    sugar_g: Optional[float] = Field(
-        default=None,
+    carbs_g: float = Field(ge=0, description="Total carbohydrates in grams for this portion (includes sugars).")
+    sugar_g: float = Field(
+        default=0.0,
         ge=0,
-        description="Sugars in grams if estimable or read from a nutrition label.",
+        description="Sugars in grams (subset of carbs_g) for this portion. Always estimate realistically.",
     )
-    salt_g: Optional[float] = Field(
-        default=None,
+    fat_g: float = Field(ge=0, description="Total fat in grams for this portion (includes saturated fat).")
+    saturated_fat_g: float = Field(
+        default=0.0,
         ge=0,
-        description="Salt in grams if estimable or read from a nutrition label.",
+        description="Saturated fatty acids in grams (subset of fat_g) for this portion. Always estimate realistically.",
+    )
+    fiber_g: float = Field(ge=0, description="Dietary fiber in grams for this portion.")
+    salt_g: float = Field(
+        default=0.0,
+        ge=0,
+        description="Salt (NaCl) in grams for this portion. Always estimate realistically.",
     )
     confidence: ConfidenceLevel = Field(
         description="Confidence in the calorie/macro estimate: 'high' for nutrition labels or explicit weights, 'medium' for typical visual/text estimates, 'low' for ambiguous photos or hidden ingredients."
     )
+
+    @field_validator("sugar_g", "saturated_fat_g", "salt_g", mode="before")
+    @classmethod
+    def _none_to_zero(cls, v):
+        return 0.0 if v is None else v
 
 
 class MealAnalysis(BaseModel):
@@ -80,25 +90,40 @@ class MealAnalysis(BaseModel):
         return round(sum(item.carbs_g for item in self.items), 1)
 
     @property
+    def total_sugar_g(self) -> float:
+        return round(sum(item.sugar_g for item in self.items), 1)
+
+    @property
     def total_fat_g(self) -> float:
         return round(sum(item.fat_g for item in self.items), 1)
+
+    @property
+    def total_saturated_fat_g(self) -> float:
+        return round(sum(item.saturated_fat_g for item in self.items), 1)
 
     @property
     def total_fiber_g(self) -> float:
         return round(sum(item.fiber_g for item in self.items), 1)
 
+    @property
+    def total_salt_g(self) -> float:
+        return round(sum(item.salt_g for item in self.items), 2)
 
-# --- Application storage models (used in upcoming database & UI steps) ---
+
+# --- Application storage models ---
 
 
 class UserGoals(BaseModel):
-    """Daily calorie and macronutrient targets."""
+    """Daily calorie and macronutrient/micronutrient targets."""
 
     daily_kcal: float = 2200.0
     protein_g: float = 140.0
     carbs_g: float = 240.0
+    sugar_g: float = 50.0
     fat_g: float = 70.0
+    saturated_fat_g: float = 20.0
     fiber_g: float = 30.0
+    salt_g: float = 5.0
 
 
 class MealLog(BaseModel):

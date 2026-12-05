@@ -19,6 +19,7 @@
   let draftMeal = null; // { meal_name, meal_type, items, assumptions, clarification_question, interaction_id, editingMealId }
   let selectedImageFile = null;
   let selectedMode = "accurate";
+  let showDetailNutrients = localStorage.getItem("kalorie_show_details") !== "false";
 
   // --- DOM refs ---
   const el = (id) => document.getElementById(id);
@@ -178,12 +179,25 @@
     updateMacroBar("protein", totals.protein_g, goals.protein_g);
     updateMacroBar("carbs", totals.carbs_g, goals.carbs_g);
     updateMacroBar("fat", totals.fat_g, goals.fat_g);
+    updateMacroBar("sugar", totals.sugar_g || 0, goals.sugar_g || 50, true);
+    updateMacroBar("satFat", totals.saturated_fat_g || 0, goals.saturated_fat_g || 20, true);
+
+    el("fiberPillText").textContent = `${(totals.fiber_g || 0).toFixed(1)} / ${Math.round(goals.fiber_g || 30)} g`;
+    const saltVal = Number(totals.salt_g || 0);
+    const saltGoal = Number(goals.salt_g || 5);
+    el("saltPillText").textContent = `${saltVal.toFixed(1)} / ${saltGoal.toFixed(1)} g`;
+    el("saltPillText").parentElement.classList.toggle("over-limit", saltVal > saltGoal);
   }
 
-  function updateMacroBar(name, value, goal) {
+  function updateMacroBar(name, value, goal, isUpperLimit = false) {
     const pct = goal > 0 ? Math.min((value / goal) * 100, 100) : 0;
-    el(`${name}Text`).textContent = `${Math.round(value)} / ${Math.round(goal)} g`;
-    el(`${name}Bar`).style.width = `${pct}%`;
+    const textEl = el(`${name}Text`);
+    const barEl = el(`${name}Bar`);
+    if (textEl) textEl.textContent = `${Math.round(value)} / ${Math.round(goal)} g`;
+    if (barEl) {
+      barEl.style.width = `${pct}%`;
+      if (isUpperLimit) barEl.classList.toggle("over-limit", value > goal);
+    }
   }
 
   function renderMealSlots(meals) {
@@ -213,6 +227,12 @@
                   B ${m.total_protein_g.toFixed(1)} g ·
                   S ${m.total_carbs_g.toFixed(1)} g ·
                   T ${m.total_fat_g.toFixed(1)} g
+                </div>
+                <div class="meal-entry-micros detail-only">
+                  Cukry ${(m.total_sugar_g || 0).toFixed(1)} g ·
+                  Nas. tuky ${(m.total_saturated_fat_g || 0).toFixed(1)} g ·
+                  Vláknina ${(m.total_fiber_g || 0).toFixed(1)} g ·
+                  Sůl ${(m.total_salt_g || 0).toFixed(1)} g
                 </div>
               </div>
               <div class="meal-entry-actions">
@@ -387,6 +407,24 @@
             <input type="number" step="0.1" min="0" data-field="fat_g" value="${Number(it.fat_g).toFixed(1)}" />
           </label>
         </div>
+        <div class="review-item-nums-secondary detail-only">
+          <label class="mini-field">
+            <span>Cukry</span>
+            <input type="number" step="0.1" min="0" data-field="sugar_g" value="${Number(it.sugar_g || 0).toFixed(1)}" />
+          </label>
+          <label class="mini-field">
+            <span>Nas. tuky</span>
+            <input type="number" step="0.1" min="0" data-field="saturated_fat_g" value="${Number(it.saturated_fat_g || 0).toFixed(1)}" />
+          </label>
+          <label class="mini-field">
+            <span>Vláknina</span>
+            <input type="number" step="0.1" min="0" data-field="fiber_g" value="${Number(it.fiber_g || 0).toFixed(1)}" />
+          </label>
+          <label class="mini-field">
+            <span>Sůl (g)</span>
+            <input type="number" step="0.1" min="0" data-field="salt_g" value="${Number(it.salt_g || 0).toFixed(2)}" />
+          </label>
+        </div>
       </div>`
       )
       .join("");
@@ -398,7 +436,7 @@
     const sum = (key) => draftMeal.items.reduce((acc, it) => acc + (Number(it[key]) || 0), 0);
     el("reviewTotals").innerHTML = `
       <span>Celkem: ${Math.round(sum("kcal"))} kcal</span>
-      <span>B ${sum("protein_g").toFixed(1)} g · S ${sum("carbs_g").toFixed(1)} g · T ${sum("fat_g").toFixed(1)} g · Vláknina ${sum("fiber_g").toFixed(1)} g</span>
+      <span>B ${sum("protein_g").toFixed(1)} g · S ${sum("carbs_g").toFixed(1)} g <small class="detail-only">(cukry ${sum("sugar_g").toFixed(1)} g)</small> · T ${sum("fat_g").toFixed(1)} g <small class="detail-only">(nas. ${sum("saturated_fat_g").toFixed(1)} g)</small> · Vláknina ${sum("fiber_g").toFixed(1)} g <small class="detail-only">· Sůl ${sum("salt_g").toFixed(1)} g</small></span>
     `;
   }
 
@@ -424,13 +462,24 @@
       item.kcal = round1(item.kcal * factor);
       item.protein_g = round1(item.protein_g * factor);
       item.carbs_g = round1(item.carbs_g * factor);
+      item.sugar_g = round1((item.sugar_g || 0) * factor);
       item.fat_g = round1(item.fat_g * factor);
+      item.saturated_fat_g = round1((item.saturated_fat_g || 0) * factor);
       item.fiber_g = round1((item.fiber_g || 0) * factor);
+      item.salt_g = Math.round((item.salt_g || 0) * factor * 100) / 100;
       // Sync sibling inputs in this row without stealing focus
       row.querySelector('[data-field="kcal"]').value = Math.round(item.kcal);
       row.querySelector('[data-field="protein_g"]').value = item.protein_g.toFixed(1);
       row.querySelector('[data-field="carbs_g"]').value = item.carbs_g.toFixed(1);
       row.querySelector('[data-field="fat_g"]').value = item.fat_g.toFixed(1);
+      const sugarEl = row.querySelector('[data-field="sugar_g"]');
+      const satFatEl = row.querySelector('[data-field="saturated_fat_g"]');
+      const fiberEl = row.querySelector('[data-field="fiber_g"]');
+      const saltEl = row.querySelector('[data-field="salt_g"]');
+      if (sugarEl) sugarEl.value = item.sugar_g.toFixed(1);
+      if (satFatEl) satFatEl.value = item.saturated_fat_g.toFixed(1);
+      if (fiberEl) fiberEl.value = item.fiber_g.toFixed(1);
+      if (saltEl) saltEl.value = item.salt_g.toFixed(2);
     } else {
       item[field] = newVal;
     }
@@ -493,10 +542,11 @@
       kcal: Number(it.kcal) || 0,
       protein_g: Number(it.protein_g) || 0,
       carbs_g: Number(it.carbs_g) || 0,
+      sugar_g: Number(it.sugar_g) || 0,
       fat_g: Number(it.fat_g) || 0,
+      saturated_fat_g: Number(it.saturated_fat_g) || 0,
       fiber_g: Number(it.fiber_g) || 0,
-      sugar_g: it.sugar_g ?? null,
-      salt_g: it.salt_g ?? null,
+      salt_g: Number(it.salt_g) || 0,
       confidence: it.confidence || "medium",
     }));
 
@@ -742,8 +792,11 @@
       el("goalKcal").value = Math.round(g.daily_kcal);
       el("goalProtein").value = Math.round(g.protein_g);
       el("goalCarbs").value = Math.round(g.carbs_g);
+      el("goalSugar").value = Math.round(g.sugar_g ?? 50);
       el("goalFat").value = Math.round(g.fat_g);
+      el("goalSatFat").value = Math.round(g.saturated_fat_g ?? 20);
       el("goalFiber").value = Math.round(g.fiber_g);
+      el("goalSalt").value = Number(g.salt_g ?? 5).toFixed(1);
     } catch (err) {
       showToast(err.message);
     }
@@ -759,8 +812,11 @@
           daily_kcal: Number(el("goalKcal").value),
           protein_g: Number(el("goalProtein").value),
           carbs_g: Number(el("goalCarbs").value),
+          sugar_g: Number(el("goalSugar").value),
           fat_g: Number(el("goalFat").value),
+          saturated_fat_g: Number(el("goalSatFat").value),
           fiber_g: Number(el("goalFiber").value),
+          salt_g: Number(el("goalSalt").value),
         }),
       });
       const msg = el("goalsSavedMsg");
@@ -787,14 +843,19 @@
     // Balanced macro split: ~1.8g protein/kg, ~28% fat, rest carbs
     const protein = Math.round(weight * 1.8);
     const fat = Math.round((targetKcal * 0.28) / 9);
+    const satFat = Math.round((targetKcal * 0.1) / 9); // <=10% kcal from saturated fat
     const carbs = Math.max(50, Math.round((targetKcal - protein * 4 - fat * 9) / 4));
+    const sugar = Math.round((targetKcal * 0.1) / 4); // <=10% kcal from sugars
     const fiber = Math.round((targetKcal / 1000) * 14);
 
     el("goalKcal").value = targetKcal;
     el("goalProtein").value = protein;
     el("goalCarbs").value = carbs;
+    el("goalSugar").value = sugar;
     el("goalFat").value = fat;
+    el("goalSatFat").value = satFat;
     el("goalFiber").value = fiber;
+    el("goalSalt").value = "5.0";
     showToast(`Spočítáno: ${targetKcal} kcal — klikni na Uložit cíle`);
   }
 
@@ -857,8 +918,11 @@
       kcal: 100,
       protein_g: 5,
       carbs_g: 10,
+      sugar_g: 2,
       fat_g: 3,
+      saturated_fat_g: 1,
       fiber_g: 1,
+      salt_g: 0.2,
       confidence: "high",
     });
     renderReviewItems();
@@ -880,6 +944,19 @@
   el("goalsForm").addEventListener("submit", handleSaveGoals);
   el("calcTdeeBtn").addEventListener("click", calculateTdee);
   el("authForm")?.addEventListener("submit", handleAuthSubmit);
+
+  function applyDetailToggle() {
+    document.body.classList.toggle("hide-details", !showDetailNutrients);
+    const cb = el("detailNutrientsToggle");
+    if (cb) cb.checked = showDetailNutrients;
+  }
+
+  el("detailNutrientsToggle")?.addEventListener("change", (e) => {
+    showDetailNutrients = e.target.checked;
+    localStorage.setItem("kalorie_show_details", String(showDetailNutrients));
+    applyDetailToggle();
+  });
+  applyDetailToggle();
 
   // Register PWA Service Worker
   if ("serviceWorker" in navigator) {
