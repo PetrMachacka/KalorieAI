@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
 import csv
-import hashlib
 import hmac
 import io
 import json
@@ -24,7 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from calorie_tracker import CalorieDB, FoodItem, MealAnalyzer, MealLog, UserGoals
-from calorie_tracker.analyzer import ALLOWED_ACCURATE_MODELS
+from calorie_tracker.analyzer import ALLOWED_ACCURATE_MODELS, format_user_error
 from calorie_tracker.barcode import fetch_off_product, normalize_barcode
 from calorie_tracker.schemas import MealType
 from calorie_tracker.security import (
@@ -60,7 +60,6 @@ if _cors_raw:
     )
 
 SESSION_COOKIE_NAME = "kalorie_session"
-_analyzer_cache: dict[str, MealAnalyzer] = {}
 
 
 def _get_invite_code() -> str:
@@ -111,14 +110,8 @@ def _get_analyzer_for_user(user: dict[str, Any]) -> MealAnalyzer:
             status_code=400,
             detail="Nemáš nastavený vlastní Gemini API klíč. Přidej si ho v záložce Profil.",
         )
-    key_hash = hashlib.sha256(api_key.encode("utf-8")).hexdigest()
-    analyzer = _analyzer_cache.get(key_hash)
-    if analyzer is None:
-        if len(_analyzer_cache) > 64:
-            _analyzer_cache.clear()
-        analyzer = MealAnalyzer(api_key=api_key)
-        _analyzer_cache[key_hash] = analyzer
-    return analyzer
+    # MealAnalyzer is stateless and lightweight; instantiate per request to guarantee zero shared client state.
+    return MealAnalyzer(api_key=api_key)
 
 
 def _extract_token(request: Request) -> Optional[str]:
@@ -372,8 +365,7 @@ async def analyze_meal(
         thinking_level,
     )
     try:
-        result = await run_in_threadpool(
-            analyzer.analyze,
+        result = await analyzer.analyze_async(
             text=clean_text,
             image_bytes=image_bytes,
             image_mime_type=mime_type,
@@ -382,8 +374,8 @@ async def analyze_meal(
             use_priority=False,
         )
     except Exception as exc:
-        logger.exception("Gemini analyze failed after %.1fs", time.monotonic() - t0)
-        raise HTTPException(status_code=502, detail=f"Chyba Gemini API: {exc}") from exc
+        logger.warning("Gemini analyze failed after %.1fs: %s: %s", time.monotonic() - t0, type(exc).__name__, exc)
+        raise HTTPException(status_code=502, detail=format_user_error(exc)) from exc
     logger.info("Meal analyzed in %.1fs (%s, tier=%s)", time.monotonic() - t0, result.model, result.service_tier)
 
     return {
@@ -414,8 +406,7 @@ async def refine_meal(payload: RefineRequest, user: dict[str, Any] = Depends(req
     raw_model = user.get("accurate_model") or "gemini-3.6-flash"
     user_accurate_model = raw_model if raw_model in ALLOWED_ACCURATE_MODELS else "gemini-3.6-flash"
     try:
-        result = await run_in_threadpool(
-            analyzer.refine,
+        result = await analyzer.refine_async(
             payload.interaction_id,
             payload.correction_text,
             mode=selected_mode,
@@ -423,8 +414,8 @@ async def refine_meal(payload: RefineRequest, user: dict[str, Any] = Depends(req
             use_priority=False,
         )
     except Exception as exc:
-        logger.exception("Gemini refine failed after %.1fs", time.monotonic() - t0)
-        raise HTTPException(status_code=502, detail=f"Chyba při úpravě přes Gemini API: {exc}") from exc
+        logger.warning("Gemini refine failed after %.1fs: %s: %s", time.monotonic() - t0, type(exc).__name__, exc)
+        raise HTTPException(status_code=502, detail=format_user_error(exc)) from exc
     logger.info("Meal refined in %.1fs (%s, tier=%s)", time.monotonic() - t0, result.model, result.service_tier)
 
     return {
@@ -486,8 +477,7 @@ async def coach_chat(
 
     t0 = time.monotonic()
     try:
-        reply, new_interaction_id, actual_model = await run_in_threadpool(
-            analyzer.coach_chat,
+        reply, new_interaction_id, actual_model = await analyzer.coach_chat_async(
             message=clean_msg,
             context_data=context_data,
             history=history,
@@ -496,8 +486,8 @@ async def coach_chat(
             accurate_model_override=user_accurate_model,
         )
     except Exception as exc:
-        logger.exception("Coach chat failed after %.1fs", time.monotonic() - t0)
-        raise HTTPException(status_code=502, detail=f"Chyba AI Kouče: {exc}") from exc
+        logger.warning("Coach chat failed after %.1fs: %s: %s", time.monotonic() - t0, type(exc).__name__, exc)
+        raise HTTPException(status_code=502, detail=format_user_error(exc)) from exc
 
     logger.info("Coach reply in %.1fs (user=%s, model=%s)", time.monotonic() - t0, user["username"], actual_model)
     return {
@@ -509,6 +499,7 @@ async def coach_chat(
 
 @app.post("/api/coach/stream")
 async def coach_chat_stream_endpoint(
+    request: Request,
     message: Optional[str] = Form(default=None),
     target_date: Optional[date] = Form(default=None),
     history_json: Optional[str] = Form(default=None),
@@ -544,9 +535,11 @@ async def coach_chat_stream_endpoint(
     raw_model = user.get("accurate_model") or "gemini-3.6-flash"
     user_accurate_model = raw_model if raw_model in ALLOWED_ACCURATE_MODELS else "gemini-3.6-flash"
 
-    def event_generator():
+    async def event_generator():
         try:
-            for item in analyzer.coach_chat_stream(
+            # Flush an immediate SSE comment so reverse proxies (Railway/Envoy) start streaming at once.
+            yield ": connected\n\n"
+            async for item in analyzer.coach_chat_stream_async(
                 message=clean_msg,
                 context_data=context_data,
                 history=history,
@@ -554,16 +547,24 @@ async def coach_chat_stream_endpoint(
                 image_mime_type=mime_type,
                 accurate_model_override=user_accurate_model,
             ):
+                if await request.is_disconnected():
+                    logger.info("Coach stream client disconnected (user=%s)", user["username"])
+                    break
                 yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n"
+        except asyncio.CancelledError:
+            logger.info("Coach stream cancelled (user=%s)", user["username"])
+            raise
         except Exception as exc:
-            yield f"data: {json.dumps({'type': 'error', 'detail': f'Chyba AI Kouče: {exc}'}, ensure_ascii=False)}\n\n"
+            logger.warning("Coach stream unexpected error (user=%s): %s: %s", user["username"], type(exc).__name__, exc)
+            yield f"data: {json.dumps({'type': 'error', 'detail': format_user_error(exc)}, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(
         event_generator(),
         media_type="text/event-stream",
         headers={
-            "Cache-Control": "no-cache",
+            "Cache-Control": "no-cache, no-transform",
             "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
         },
     )
 
@@ -631,8 +632,7 @@ async def save_barcode_from_label(
     )
 
     try:
-        result = await run_in_threadpool(
-            analyzer.analyze,
+        result = await analyzer.analyze_async(
             text=prompt,
             image_bytes=image_bytes,
             image_mime_type=mime_type,
@@ -640,7 +640,7 @@ async def save_barcode_from_label(
             accurate_model_override=user_accurate_model,
         )
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Chyba při čtení etikety přes Gemini: {exc}") from exc
+        raise HTTPException(status_code=502, detail=format_user_error(exc)) from exc
 
     first_item = result.analysis.items[0].model_dump()
     # Normalize to 100g if Gemini returned a different weight

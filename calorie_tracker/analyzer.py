@@ -1,15 +1,30 @@
-"""Gemini Interactions API client for multimodal meal nutrition analysis with fast decoding."""
+"""Gemini Interactions API client for multimodal meal nutrition analysis and AI Coach.
+
+Architecture notes (reliability on cloud containers & Free Tier keys):
+- Stateless & concurrency-safe: no shared mutable HTTP client across requests.
+- Dedicated per-attempt httpx2.AsyncClient (HTTP/1.1, Happy Eyeballs via AnyIO, closed in finally).
+- Disables hidden SDK retries (`retry_options={"attempts": 1}`) so 429/503/Retry-After never sleep
+  silently for 60-240s; instead failures surface immediately, get logged with status & latency,
+  and fall back across distinct model quota buckets (`gemini-3.6-flash` -> `gemini-3.5-flash-lite`
+  -> `gemini-3.1-flash-lite`).
+- Enforces hard wall-clock deadlines with `asyncio.wait_for` (including time-to-first-token on SSE
+  streams so server keepalives or queued streams can never hang indefinitely).
+"""
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import json
 import logging
 import mimetypes
 import os
 import time
+import uuid
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, Optional
+from typing import Any, AsyncIterator, Literal, Optional
 
 import httpx2
 from google import genai
@@ -35,10 +50,15 @@ logger = logging.getLogger("uvicorn.error")
 
 DEFAULT_MODEL = "gemini-3.6-flash"
 DEFAULT_THINKING_LEVEL = "minimal"
-FALLBACK_MODEL = "gemini-3.5-flash-lite"
+FALLBACK_MODEL_1 = "gemini-3.5-flash-lite"
+FALLBACK_MODEL_2 = "gemini-3.1-flash-lite"
 FALLBACK_THINKING_LEVEL = "minimal"
 
-DEFAULT_ATTEMPT_TIMEOUT_SECONDS = 25.0
+DEFAULT_PRIMARY_TIMEOUT_SECONDS = 16.0
+DEFAULT_FALLBACK_TIMEOUT_SECONDS = 14.0
+DEFAULT_FIRST_TOKEN_TIMEOUT_SECONDS = 14.0
+DEFAULT_STREAM_CHUNK_TIMEOUT_SECONDS = 18.0
+DEFAULT_STREAM_TOTAL_TIMEOUT_SECONDS = 55.0
 
 AnalysisMode = Literal["accurate", "fast"]
 
@@ -54,6 +74,14 @@ MODE_PRESETS: dict[AnalysisMode, tuple[str, str]] = {
     "fast": ("gemini-3.5-flash-lite", "minimal"),
 }
 
+MODEL_FRIENDLY_NAMES: dict[str, str] = {
+    "gemini-3.6-flash": "Gemini 3.6 Flash",
+    "gemini-3.8-flash": "Gemini 3.8 Flash",
+    "gemini-4-hydrogen": "Gemini 4 Hydrogen",
+    "gemini-3.5-flash-lite": "Gemini 3.5 Flash-Lite",
+    "gemini-3.1-flash-lite": "Gemini 3.1 Flash-Lite",
+}
+
 
 @dataclass
 class AnalysisResult:
@@ -65,6 +93,10 @@ class AnalysisResult:
     service_tier: str = "standard"
     priority_fallback: bool = False
     model_fallback: bool = False
+
+
+def _short_req_id() -> str:
+    return uuid.uuid4().hex[:6]
 
 
 def _load_image_as_content(image_path: str | Path) -> dict[str, Any]:
@@ -97,70 +129,141 @@ def _image_bytes_as_content(image_bytes: bytes, mime_type: str = "image/jpeg") -
     }
 
 
-def _is_non_retryable_client_error(exc: Exception) -> bool:
-    """Return True for hard 4xx errors like invalid API key that should not be retried."""
-    status_code = getattr(exc, "status_code", None)
+def _extract_status_code(exc: BaseException) -> Optional[int]:
+    for attr in ("status_code", "code"):
+        val = getattr(exc, attr, None)
+        if isinstance(val, int):
+            return val
+    response = getattr(exc, "response", None)
+    if response is not None:
+        sc = getattr(response, "status_code", None)
+        if isinstance(sc, int):
+            return sc
+    return None
+
+
+def _is_auth_or_permanent_error(exc: BaseException) -> bool:
+    """Return True for hard credential/request errors where trying another model cannot help."""
+    status = _extract_status_code(exc)
     msg = str(exc).lower()
-    if "api_key_invalid" in msg or "api key not valid" in msg:
+    if "api_key_invalid" in msg or "api key not valid" in msg or "permission_denied" in msg:
         return True
-    if status_code in (401, 404):
+    if status in (401, 403):
         return True
     return False
 
 
+def _is_rate_limit_error(exc: BaseException) -> bool:
+    status = _extract_status_code(exc)
+    msg = str(exc).lower()
+    return (
+        status == 429
+        or type(exc).__name__ == "RateLimitError"
+        or "resource_exhausted" in msg
+        or "quota" in msg
+        or "rate limit" in msg
+        or "too many requests" in msg
+    )
+
+
+def _is_timeout_error(exc: BaseException) -> bool:
+    return isinstance(exc, (asyncio.TimeoutError, TimeoutError, httpx2.TimeoutException)) or (
+        type(exc).__name__ == "APITimeoutError"
+    )
+
+
+def format_user_error(exc: BaseException) -> str:
+    """Convert raw Gemini/HTTP exceptions into a clear, actionable Czech message for the UI."""
+    status = _extract_status_code(exc)
+    msg = str(exc).lower()
+
+    if "api_key_invalid" in msg or "api key not valid" in msg or status == 401:
+        return "Neplatný Gemini API klíč. Zkontroluj ho v záložce Profil."
+    if status == 403 or "permission_denied" in msg:
+        return "Gemini API klíč nemá oprávnění pro tento požadavek (403). Zkontroluj nastavení v Google AI Studio."
+    if _is_rate_limit_error(exc):
+        return (
+            "Překročen limit Gemini API (429 — Free Tier má omezený počet požadavků za minutu). "
+            "Počkej prosím 15–30 s a zkus to znovu."
+        )
+    if _is_timeout_error(exc):
+        return "Gemini neodpověděl v časovém limitu ani na záložních modelech. Zkus to prosím za chvíli znovu."
+    if status in (500, 502, 503, 504) or "overloaded" in msg or "unavailable" in msg or "deadline" in msg:
+        return f"Servery Gemini jsou momentálně přetížené ({status or '503'}). Zkus to prosím za chvíli znovu."
+    if status == 400:
+        return f"Gemini odmítl požadavek (400): {str(exc)[:180]}"
+    return f"Chyba komunikace s Gemini API: {str(exc)[:180]}"
+
+
 class MealAnalyzer:
-    """Analyzes text and/or meal photos into structured nutrition data via Gemini."""
+    """Stateless, concurrency-safe Gemini Interactions client for meal analysis & AI Coach."""
 
     def __init__(
         self,
         api_key: Optional[str] = None,
         model: Optional[str] = None,
         thinking_level: Optional[str] = None,
-        timeout_seconds: float = DEFAULT_ATTEMPT_TIMEOUT_SECONDS,
+        timeout_seconds: Optional[float] = None,
+        base_url: Optional[str] = None,
     ) -> None:
         self._api_key = api_key
+        self._base_url = base_url
         self.model = model or os.getenv("GEMINI_MODEL", DEFAULT_MODEL)
         self.thinking_level = thinking_level or os.getenv(
             "GEMINI_THINKING_LEVEL", DEFAULT_THINKING_LEVEL
         )
-        self.timeout_seconds = float(os.getenv("GEMINI_TIMEOUT_SECONDS", str(timeout_seconds)))
-        self.client = self._new_client()
-        self._last_call_ts: float = 0.0
+        env_timeout = os.getenv("GEMINI_TIMEOUT_SECONDS")
+        if timeout_seconds is not None:
+            self.timeout_seconds = float(timeout_seconds)
+        elif env_timeout:
+            self.timeout_seconds = float(env_timeout)
+        else:
+            self.timeout_seconds = DEFAULT_PRIMARY_TIMEOUT_SECONDS
+
         self._response_format: dict[str, Any] = {
             "type": "text",
             "mime_type": "application/json",
-            "schema": MealAnalysis.model_json_schema() if False else COMPACT_MEAL_JSON_SCHEMA,
+            "schema": COMPACT_MEAL_JSON_SCHEMA,
         }
 
-    def _new_client(self) -> genai.Client:
-        # Force IPv4 (local_address="0.0.0.0"), HTTP/1.1 (http2=False), and explicit socket timeouts.
-        # Default google-genai SyncHttpx2Client uses Timeout(None) and IPv6/HTTP2 which can hang on Railway.
-        read_s = max(10.0, self.timeout_seconds)
-        transport = httpx2.HTTPTransport(local_address="0.0.0.0")
-        http_client = httpx2.Client(
+    @asynccontextmanager
+    async def _open_async_client(self, read_timeout: float) -> AsyncIterator[genai.Client]:
+        """Create an isolated per-attempt async Gemini client with SDK retries disabled.
+
+        Uses HTTP/1.1 + AnyIO Happy Eyeballs (IPv6/IPv4 automatic race) and guarantees
+        clean closure on completion, timeout, or task cancellation.
+        """
+        safe_read = max(1.0, float(read_timeout))
+        transport = httpx2.AsyncHTTPTransport(http2=False)
+        http_client = httpx2.AsyncClient(
             http2=False,
             transport=transport,
-            timeout=httpx2.Timeout(connect=5.0, read=read_s, write=10.0, pool=5.0),
+            timeout=httpx2.Timeout(connect=5.0, read=safe_read, write=10.0, pool=5.0),
         )
-        http_options = {
-            "httpx_client": http_client,
-            "timeout": int(read_s * 1000),
+        http_options: dict[str, Any] = {
+            "httpx_async_client": http_client,
+            "retry_options": {"attempts": 1},
+            "timeout": int(safe_read * 1000),
         }
-        return (
+        if self._base_url:
+            http_options["base_url"] = self._base_url
+
+        client = (
             genai.Client(api_key=self._api_key, http_options=http_options)
             if self._api_key
             else genai.Client(http_options=http_options)
         )
-
-    def _reset_client(self) -> None:
-        """Close old httpx2 client cleanly and create a fresh one."""
-        old = getattr(self, "client", None)
-        if old is not None:
+        try:
+            yield client
+        finally:
             try:
-                old._api_client._httpx_client.close()
+                await http_client.aclose()
             except Exception:
                 pass
-        self.client = self._new_client()
+            try:
+                client.close()
+            except Exception:
+                pass
 
     def resolve_model_config(
         self,
@@ -176,73 +279,143 @@ class MealAnalyzer:
             return MODE_PRESETS["accurate"]
         return self.model, self.thinking_level
 
-    def _ensure_fresh_client(self) -> None:
-        """Always use a clean client to prevent stale/stuck HTTP/2 keep-alive sockets in httpx2."""
-        self._reset_client()
-        self._last_call_ts = time.monotonic()
+    def _build_attempt_plan(
+        self,
+        model_name: str,
+        thinking_level: str,
+        *,
+        allow_model_fallback: bool,
+        primary_timeout: float,
+        fallback_timeout: float,
+    ) -> list[tuple[str, str, float, bool]]:
+        """Build an ordered list of (model, thinking_level, wall_timeout_s, is_fallback).
 
-    def _call_resilient(
+        Fallbacks switch across distinct models so each attempt gets an independent
+        Free Tier RPM/TPM quota bucket and inference pool.
+        """
+        plan: list[tuple[str, str, float, bool]] = [
+            (model_name, thinking_level, primary_timeout, False)
+        ]
+        if not allow_model_fallback:
+            return plan
+
+        candidates: list[tuple[str, str]] = [
+            (FALLBACK_MODEL_1, FALLBACK_THINKING_LEVEL),
+            (FALLBACK_MODEL_2, FALLBACK_THINKING_LEVEL),
+            (DEFAULT_MODEL, DEFAULT_THINKING_LEVEL),
+        ]
+        # If user chose a slower reasoning model (3.8-flash / 4-hydrogen), try 3.6-flash first on fallback
+        if model_name not in (DEFAULT_MODEL, FALLBACK_MODEL_1, FALLBACK_MODEL_2):
+            candidates = [
+                (DEFAULT_MODEL, DEFAULT_THINKING_LEVEL),
+                (FALLBACK_MODEL_1, FALLBACK_THINKING_LEVEL),
+                (FALLBACK_MODEL_2, FALLBACK_THINKING_LEVEL),
+            ]
+
+        seen = {model_name}
+        for fb_model, fb_thinking in candidates:
+            if fb_model not in seen and len(plan) < 3:
+                seen.add(fb_model)
+                plan.append((fb_model, fb_thinking, fallback_timeout, True))
+
+        return plan
+
+    async def _call_unary_resilient(
         self,
         *,
+        req_tag: str,
         model_name: str,
         thinking_level: str,
         allow_model_fallback: bool,
+        has_image: bool = False,
         **kwargs: Any,
     ) -> tuple[Any, str, bool]:
-        """Execute interactions.create with numeric wall-clock timeout, fresh-socket retry, and fallback."""
-        self._ensure_fresh_client()
-        attempts: list[tuple[str, str, float, bool]] = [
-            (model_name, thinking_level, self.timeout_seconds, False),
-            (model_name, thinking_level, self.timeout_seconds, False),
-        ]
-        if allow_model_fallback and model_name != FALLBACK_MODEL:
-            attempts.append((FALLBACK_MODEL, FALLBACK_THINKING_LEVEL, 15.0, True))
+        """Execute async interactions.create with hard asyncio.wait_for deadlines and cross-model fallback."""
+        primary_timeout = self.timeout_seconds
+        if has_image:
+            primary_timeout = max(primary_timeout, 20.0)
+        if thinking_level != "minimal":
+            primary_timeout = max(primary_timeout, 22.0)
+        fallback_timeout = min(DEFAULT_FALLBACK_TIMEOUT_SECONDS, primary_timeout)
+
+        plan = self._build_attempt_plan(
+            model_name,
+            thinking_level,
+            allow_model_fallback=allow_model_fallback,
+            primary_timeout=primary_timeout,
+            fallback_timeout=fallback_timeout,
+        )
 
         last_exc: Optional[Exception] = None
-        for idx, (m_name, t_level, wall_timeout, is_model_fb) in enumerate(attempts, start=1):
+        for idx, (m_name, t_level, wall_timeout, is_fb) in enumerate(plan, start=1):
             t0 = time.monotonic()
+            logger.info(
+                "[%s] attempt %d/%d START (model=%s, thinking=%s, timeout=%.0fs)",
+                req_tag,
+                idx,
+                len(plan),
+                m_name,
+                t_level,
+                wall_timeout,
+            )
             try:
-                interaction = self.client.interactions.create(
-                    model=m_name,
-                    generation_config={"thinking_level": t_level},
-                    timeout=wall_timeout,
-                    automatic_continuation=False,
-                    **kwargs,
-                )
+                async with self._open_async_client(read_timeout=wall_timeout + 2.0) as client:
+                    interaction = await asyncio.wait_for(
+                        client.aio.interactions.create(
+                            model=m_name,
+                            generation_config={"thinking_level": t_level},
+                            timeout=wall_timeout,
+                            automatic_continuation=False,
+                            **kwargs,
+                        ),
+                        timeout=wall_timeout,
+                    )
                 usage = getattr(interaction, "usage", None)
+                in_tok = getattr(usage, "total_input_tokens", None)
+                out_tok = getattr(usage, "total_output_tokens", None)
+                th_tok = getattr(usage, "total_thought_tokens", None)
                 logger.info(
-                    "Gemini attempt %d/%d OK in %.1fs (model=%s, thinking=%s, usage=%s)",
+                    "[%s] attempt %d/%d OK in %.2fs (model=%s, fallback=%s, tokens in=%s/out=%s/thought=%s)",
+                    req_tag,
                     idx,
-                    len(attempts),
+                    len(plan),
                     time.monotonic() - t0,
                     m_name,
-                    t_level,
-                    usage,
+                    is_fb,
+                    in_tok,
+                    out_tok,
+                    th_tok,
                 )
-                return interaction, m_name, is_model_fb
+                return interaction, m_name, is_fb
+            except asyncio.CancelledError:
+                logger.info("[%s] attempt %d/%d CANCELLED after %.2fs", req_tag, idx, len(plan), time.monotonic() - t0)
+                raise
             except Exception as exc:
                 last_exc = exc
                 elapsed = time.monotonic() - t0
-                if _is_non_retryable_client_error(exc):
-                    raise
+                status = _extract_status_code(exc)
                 logger.warning(
-                    "Gemini attempt %d/%d failed after %.1fs (model=%s, thinking=%s, err=%s: %s)",
+                    "[%s] attempt %d/%d FAILED after %.2fs (model=%s, status=%s, err=%s: %s)",
+                    req_tag,
                     idx,
-                    len(attempts),
+                    len(plan),
                     elapsed,
                     m_name,
-                    t_level,
+                    status,
                     type(exc).__name__,
-                    str(exc)[:200],
+                    str(exc)[:220],
                 )
-                if idx < len(attempts):
-                    self._reset_client()
-                    time.sleep(0.25)
+                if _is_auth_or_permanent_error(exc):
+                    raise
+                if idx < len(plan):
+                    await asyncio.sleep(0.15)
 
         assert last_exc is not None
         raise last_exc
 
-    def analyze(
+    # --- Async public API (used by FastAPI endpoints) ---
+
+    async def analyze_async(
         self,
         *,
         text: Optional[str] = None,
@@ -253,7 +426,7 @@ class MealAnalyzer:
         accurate_model_override: Optional[str] = None,
         use_priority: bool = False,
     ) -> AnalysisResult:
-        """Analyze a meal from text, an image (path or bytes), or both combined."""
+        """Analyze a meal asynchronously from text, image, or both."""
         if not text and not image_path and not image_bytes:
             raise ValueError("Provide at least one of text, image_path, or image_bytes.")
 
@@ -270,15 +443,21 @@ class MealAnalyzer:
                 }
             )
 
+        has_image = False
         if image_path is not None:
             content_parts.append(_load_image_as_content(image_path))
+            has_image = True
         elif image_bytes is not None:
             content_parts.append(_image_bytes_as_content(image_bytes, image_mime_type))
+            has_image = True
 
-        interaction, actual_model, model_fb = self._call_resilient(
+        req_tag = f"analyze#{_short_req_id()}"
+        interaction, actual_model, model_fb = await self._call_unary_resilient(
+            req_tag=req_tag,
             model_name=model_name,
             thinking_level=thinking_level,
             allow_model_fallback=True,
+            has_image=has_image,
             system_instruction=SYSTEM_INSTRUCTION,
             input=content_parts,
             response_format=self._response_format,
@@ -290,14 +469,14 @@ class MealAnalyzer:
         analysis = MealAnalysis.model_validate_json(interaction.output_text)
         return AnalysisResult(
             analysis=analysis,
-            interaction_id=interaction.id,
+            interaction_id=getattr(interaction, "id", "") or "",
             model=actual_model,
             service_tier="standard",
             priority_fallback=False,
             model_fallback=model_fb,
         )
 
-    def refine(
+    async def refine_async(
         self,
         previous_interaction_id: str,
         correction_text: str,
@@ -306,13 +485,15 @@ class MealAnalyzer:
         accurate_model_override: Optional[str] = None,
         use_priority: bool = False,
     ) -> AnalysisResult:
-        """Refine a previous meal analysis in a stateful follow-up turn."""
+        """Refine a previous meal analysis in a stateful follow-up turn asynchronously."""
         if not correction_text.strip():
             raise ValueError("correction_text must not be empty.")
 
         model_name, thinking_level = self.resolve_model_config(mode, accurate_model_override)
+        req_tag = f"refine#{_short_req_id()}"
 
-        interaction, actual_model, model_fb = self._call_resilient(
+        interaction, actual_model, model_fb = await self._call_unary_resilient(
+            req_tag=req_tag,
             model_name=model_name,
             thinking_level=thinking_level,
             allow_model_fallback=True,
@@ -328,54 +509,12 @@ class MealAnalyzer:
         analysis = MealAnalysis.model_validate_json(interaction.output_text)
         return AnalysisResult(
             analysis=analysis,
-            interaction_id=interaction.id,
+            interaction_id=getattr(interaction, "id", "") or "",
             model=actual_model,
             service_tier="standard",
             priority_fallback=False,
             model_fallback=model_fb,
         )
-
-    def coach_chat(
-        self,
-        *,
-        message: str,
-        context_data: dict[str, Any],
-        history: Optional[list[dict[str, str]]] = None,
-        previous_interaction_id: Optional[str] = None,
-        image_bytes: Optional[bytes] = None,
-        image_mime_type: str = "image/jpeg",
-        accurate_model_override: Optional[str] = None,
-    ) -> tuple[str, str, str]:
-        """Run a stateless multi-turn coaching chat grounded in the user's live tracker data."""
-        import json
-
-        model_name, thinking_level = self.resolve_model_config("accurate", accurate_model_override)
-        system_instruction = COACH_SYSTEM_TEMPLATE.format(
-            context_json=json.dumps(context_data, ensure_ascii=False)
-        )
-
-        prompt_text = self._format_coach_prompt(message, history)
-        if image_bytes is not None:
-            input_payload: Any = [
-                {"type": "text", "text": prompt_text},
-                _image_bytes_as_content(image_bytes, image_mime_type),
-            ]
-        else:
-            input_payload = prompt_text
-
-        interaction, actual_model, _ = self._call_resilient(
-            model_name=model_name,
-            thinking_level=thinking_level,
-            allow_model_fallback=True,
-            system_instruction=system_instruction,
-            input=input_payload,
-            store=False,
-        )
-
-        reply = (interaction.output_text or "").strip()
-        if not reply:
-            raise RuntimeError("AI Kouč vrátil prázdnou odpověď.")
-        return reply, getattr(interaction, "id", "") or "stateless", actual_model
 
     @staticmethod
     def _format_coach_prompt(message: str, history: Optional[list[dict[str, str]]] = None) -> str:
@@ -391,7 +530,7 @@ class MealAnalyzer:
         lines.append(f"\nNový dotaz uživatele: {clean_msg}")
         return "\n".join(lines)
 
-    def coach_chat_stream(
+    async def coach_chat_async(
         self,
         *,
         message: str,
@@ -401,11 +540,8 @@ class MealAnalyzer:
         image_bytes: Optional[bytes] = None,
         image_mime_type: str = "image/jpeg",
         accurate_model_override: Optional[str] = None,
-    ):
-        """Yield incremental SSE events ({type: 'delta'|'done'|'error', ...}) for real-time coach replies."""
-        import json
-
-        self._ensure_fresh_client()
+    ) -> tuple[str, str, str]:
+        """Run a stateless multi-turn coaching chat grounded in the user's live tracker data."""
         model_name, thinking_level = self.resolve_model_config("accurate", accurate_model_override)
         system_instruction = COACH_SYSTEM_TEMPLATE.format(
             context_json=json.dumps(context_data, ensure_ascii=False)
@@ -420,57 +556,261 @@ class MealAnalyzer:
         else:
             input_payload = prompt_text
 
-        call_kwargs: dict[str, Any] = {
-            "model": model_name,
-            "system_instruction": system_instruction,
-            "input": input_payload,
-            "generation_config": {"thinking_level": thinking_level},
-            "stream": True,
-            "store": False,
-            "timeout": 25.0,
-            "automatic_continuation": False,
-        }
+        req_tag = f"coach#{_short_req_id()}"
+        interaction, actual_model, _ = await self._call_unary_resilient(
+            req_tag=req_tag,
+            model_name=model_name,
+            thinking_level=thinking_level,
+            allow_model_fallback=True,
+            has_image=image_bytes is not None,
+            system_instruction=system_instruction,
+            input=input_payload,
+            store=False,
+        )
 
-        t0 = time.monotonic()
-        emitted_any = False
-        stream = None
+        reply = (interaction.output_text or "").strip()
+        if not reply:
+            raise RuntimeError("AI Kouč vrátil prázdnou odpověď.")
+        return reply, getattr(interaction, "id", "") or "stateless", actual_model
 
-        try:
-            stream = self.client.interactions.create(**call_kwargs)
-            for event in stream:
-                etype = getattr(event, "event_type", None)
-                if etype == "step.delta":
-                    delta = getattr(event, "delta", None)
-                    if delta and getattr(delta, "type", None) == "text":
-                        chunk = getattr(delta, "text", "")
-                        if chunk:
-                            emitted_any = True
-                            yield {"type": "delta", "text": chunk}
-            logger.info("Coach stream completed in %.1fs (model=%s)", time.monotonic() - t0, model_name)
-            yield {
-                "type": "done",
-                "interaction_id": "stateless",
-                "model": model_name,
-            }
-        except Exception as exc:
-            self._reset_client()
-            logger.warning("Coach stream failed after %.1fs: %s", time.monotonic() - t0, exc)
-            if not emitted_any:
-                reply, new_id, actual_model = self.coach_chat(
-                    message=message,
-                    context_data=context_data,
-                    history=history,
-                    image_bytes=image_bytes,
-                    image_mime_type=image_mime_type,
-                    accurate_model_override=accurate_model_override,
-                )
-                yield {"type": "delta", "text": reply}
-                yield {"type": "done", "interaction_id": new_id, "model": actual_model}
+    async def coach_chat_stream_async(
+        self,
+        *,
+        message: str,
+        context_data: dict[str, Any],
+        history: Optional[list[dict[str, str]]] = None,
+        previous_interaction_id: Optional[str] = None,
+        image_bytes: Optional[bytes] = None,
+        image_mime_type: str = "image/jpeg",
+        accurate_model_override: Optional[str] = None,
+        first_token_timeout: Optional[float] = None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Yield incremental SSE dicts ({type: 'status'|'delta'|'done'|'error', ...}) natively async.
+
+        Enforces strict wall-clock time-to-first-token per model and falls back seamlessly across
+        independent model buckets before any text has been emitted.
+        """
+        model_name, thinking_level = self.resolve_model_config("accurate", accurate_model_override)
+        system_instruction = COACH_SYSTEM_TEMPLATE.format(
+            context_json=json.dumps(context_data, ensure_ascii=False)
+        )
+
+        prompt_text = self._format_coach_prompt(message, history)
+        if image_bytes is not None:
+            input_payload: Any = [
+                {"type": "text", "text": prompt_text},
+                _image_bytes_as_content(image_bytes, image_mime_type),
+            ]
+        else:
+            input_payload = prompt_text
+
+        primary_ft = (
+            float(first_token_timeout)
+            if first_token_timeout is not None
+            else (18.0 if (image_bytes is not None or thinking_level != "minimal") else DEFAULT_FIRST_TOKEN_TIMEOUT_SECONDS)
+        )
+        fallback_ft = min(12.0, primary_ft)
+
+        plan = self._build_attempt_plan(
+            model_name,
+            thinking_level,
+            allow_model_fallback=True,
+            primary_timeout=primary_ft,
+            fallback_timeout=fallback_ft,
+        )
+
+        req_tag = f"coach-sse#{_short_req_id()}"
+        last_exc: Optional[Exception] = None
+
+        for idx, (m_name, t_level, ft_budget, is_fb) in enumerate(plan, start=1):
+            t0 = time.monotonic()
+            emitted_any = False
+            friendly = MODEL_FRIENDLY_NAMES.get(m_name, m_name)
+
+            if is_fb:
+                yield {
+                    "type": "status",
+                    "text": f"⚡ Přepínám na záložní model ({friendly})…",
+                }
             else:
-                yield {"type": "error", "detail": str(exc)}
-        finally:
-            if stream is not None and hasattr(stream, "close"):
-                try:
-                    stream.close()
-                except Exception:
-                    pass
+                yield {
+                    "type": "status",
+                    "text": f"⏳ Kouč analyzuje tvoje data ({friendly})…",
+                }
+
+            logger.info(
+                "[%s] attempt %d/%d START (model=%s, thinking=%s, history=%d, img_bytes=%d, ft_budget=%.0fs)",
+                req_tag,
+                idx,
+                len(plan),
+                m_name,
+                t_level,
+                len(history) if history else 0,
+                len(image_bytes) if image_bytes else 0,
+                ft_budget,
+            )
+
+            try:
+                async with self._open_async_client(
+                    read_timeout=max(ft_budget + 2.0, DEFAULT_STREAM_CHUNK_TIMEOUT_SECONDS)
+                ) as client:
+                    stream = await asyncio.wait_for(
+                        client.aio.interactions.create(
+                            model=m_name,
+                            system_instruction=system_instruction,
+                            input=input_payload,
+                            generation_config={"thinking_level": t_level},
+                            stream=True,
+                            store=False,
+                            timeout=max(ft_budget + 2.0, DEFAULT_STREAM_CHUNK_TIMEOUT_SECONDS),
+                            automatic_continuation=False,
+                        ),
+                        timeout=ft_budget,
+                    )
+                    try:
+                        logger.info(
+                            "[%s] attempt %d/%d STREAM_OPENED in %.2fs (model=%s)",
+                            req_tag,
+                            idx,
+                            len(plan),
+                            time.monotonic() - t0,
+                            m_name,
+                        )
+
+                        stream_iter = stream.__aiter__()
+                        first_token_deadline = t0 + ft_budget
+                        total_deadline = t0 + DEFAULT_STREAM_TOTAL_TIMEOUT_SECONDS
+                        usage_info: Any = None
+
+                        while True:
+                            now = time.monotonic()
+                            if not emitted_any:
+                                remaining = first_token_deadline - now
+                                if remaining <= 0:
+                                    raise asyncio.TimeoutError(
+                                        f"No first token within {ft_budget:.1f}s"
+                                    )
+                                step_timeout = remaining
+                            else:
+                                remaining_total = total_deadline - now
+                                if remaining_total <= 0:
+                                    raise asyncio.TimeoutError("Total stream duration exceeded")
+                                step_timeout = min(DEFAULT_STREAM_CHUNK_TIMEOUT_SECONDS, remaining_total)
+
+                            try:
+                                event = await asyncio.wait_for(stream_iter.__anext__(), timeout=step_timeout)
+                            except StopAsyncIteration:
+                                break
+
+                            etype = getattr(event, "event_type", None)
+                            if etype == "step.delta":
+                                delta = getattr(event, "delta", None)
+                                if delta and getattr(delta, "type", None) == "text":
+                                    chunk = getattr(delta, "text", "")
+                                    if chunk:
+                                        if not emitted_any:
+                                            emitted_any = True
+                                            logger.info(
+                                                "[%s] attempt %d/%d FIRST_TOKEN in %.2fs (model=%s)",
+                                                req_tag,
+                                                idx,
+                                                len(plan),
+                                                time.monotonic() - t0,
+                                                m_name,
+                                            )
+                                        yield {"type": "delta", "text": chunk}
+                            elif etype == "error":
+                                err_obj = getattr(event, "error", None)
+                                err_code = getattr(err_obj, "code", None)
+                                err_msg = getattr(err_obj, "message", None) or str(err_obj or event)
+                                raise RuntimeError(f"Gemini stream error ({err_code}): {err_msg}")
+                            elif etype == "interaction.completed":
+                                inter = getattr(event, "interaction", None)
+                                if inter is not None:
+                                    usage_info = getattr(inter, "usage", None)
+                                    st_val = getattr(inter, "status", None)
+                                    if st_val == "failed" and not emitted_any:
+                                        raise RuntimeError("Gemini interaction ended with status=failed")
+                    finally:
+                        if stream is not None and hasattr(stream, "close"):
+                            try:
+                                res = stream.close()
+                                if asyncio.iscoroutine(res):
+                                    await res
+                            except Exception:
+                                pass
+
+                    if not emitted_any:
+                        raise RuntimeError("Gemini stream closed without returning any text.")
+
+                    logger.info(
+                        "[%s] attempt %d/%d COMPLETED in %.2fs (model=%s, fallback=%s, usage=%s)",
+                        req_tag,
+                        idx,
+                        len(plan),
+                        time.monotonic() - t0,
+                        m_name,
+                        is_fb,
+                        usage_info,
+                    )
+                    yield {
+                        "type": "done",
+                        "interaction_id": "stateless",
+                        "model": m_name,
+                        "model_fallback": is_fb,
+                    }
+                    return
+            except asyncio.CancelledError:
+                logger.info(
+                    "[%s] attempt %d/%d CANCELLED by client after %.2fs (model=%s)",
+                    req_tag,
+                    idx,
+                    len(plan),
+                    time.monotonic() - t0,
+                    m_name,
+                )
+                raise
+            except Exception as exc:
+                last_exc = exc
+                elapsed = time.monotonic() - t0
+                status = _extract_status_code(exc)
+                logger.warning(
+                    "[%s] attempt %d/%d FAILED after %.2fs (model=%s, emitted=%s, status=%s, err=%s: %s)",
+                    req_tag,
+                    idx,
+                    len(plan),
+                    elapsed,
+                    m_name,
+                    emitted_any,
+                    status,
+                    type(exc).__name__,
+                    str(exc)[:220],
+                )
+                if emitted_any:
+                    # Partial response was already shown to the user; report cleanly rather than duplicating.
+                    yield {"type": "error", "detail": format_user_error(exc)}
+                    return
+                if _is_auth_or_permanent_error(exc):
+                    yield {"type": "error", "detail": format_user_error(exc)}
+                    return
+                if idx < len(plan):
+                    await asyncio.sleep(0.15)
+
+        assert last_exc is not None
+        yield {"type": "error", "detail": format_user_error(last_exc)}
+
+    # --- Synchronous wrappers (for CLI usage in cli.py) ---
+
+    def analyze(self, **kwargs: Any) -> AnalysisResult:
+        return asyncio.run(self.analyze_async(**kwargs))
+
+    def refine(
+        self,
+        previous_interaction_id: str,
+        correction_text: str,
+        **kwargs: Any,
+    ) -> AnalysisResult:
+        return asyncio.run(self.refine_async(previous_interaction_id, correction_text, **kwargs))
+
+    def coach_chat(self, **kwargs: Any) -> tuple[str, str, str]:
+        return asyncio.run(self.coach_chat_async(**kwargs))

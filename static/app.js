@@ -2040,11 +2040,11 @@
     }
     clearCoachImage();
 
-    appendCoachMessage("user", text || "Přiložená fotka", imgPreviewUrl);
+    const userDiv = appendCoachMessage("user", text || "Přiložená fotka", imgPreviewUrl);
 
     const typingDiv = document.createElement("div");
     typingDiv.className = "coach-msg assistant";
-    typingDiv.innerHTML = `<span class="coach-typing">⏳ Kouč analyzuje tvoje data…</span>`;
+    typingDiv.innerHTML = `<span class="coach-typing">⏳ Připojuji se k AI kouči…</span>`;
     el("coachMessages").appendChild(typingDiv);
     typingDiv.scrollIntoView({ behavior: "smooth", block: "end" });
 
@@ -2052,7 +2052,7 @@
     el("coachSendBtn").disabled = true;
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 60000);
+    const timer = setTimeout(() => controller.abort(), 65000);
     try {
       const fd = new FormData();
       if (text) fd.append("message", text);
@@ -2079,41 +2079,77 @@
       const decoder = new TextDecoder("utf-8");
       let buffer = "";
       let fullReply = "";
+      let usedFallback = false;
+
+      const handleSseBlock = (block) => {
+        const dataLines = [];
+        for (const rawLine of block.split(/\r?\n/)) {
+          const line = rawLine.trim();
+          if (!line || line.startsWith(":")) continue;
+          if (line.startsWith("data:")) {
+            dataLines.push(line.slice(5).trim());
+          }
+        }
+        if (!dataLines.length) return;
+        let evt;
+        try {
+          evt = JSON.parse(dataLines.join("\n"));
+        } catch {
+          return;
+        }
+        if (evt.type === "status" && evt.text && !fullReply) {
+          typingDiv.innerHTML = `<span class="coach-typing">${escapeHtml(evt.text)}</span>`;
+        } else if (evt.type === "delta" && evt.text) {
+          fullReply += evt.text;
+          typingDiv.innerHTML = renderSimpleMarkdown(fullReply);
+          typingDiv.scrollIntoView({ behavior: "auto", block: "end" });
+        } else if (evt.type === "done") {
+          if (evt.model_fallback) usedFallback = true;
+        } else if (evt.type === "error") {
+          throw new Error(evt.detail || "Chyba streamování odpovědi.");
+        }
+      };
 
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
-        const parts = buffer.split("\n\n");
+        const parts = buffer.split(/\r?\n\r?\n/);
         buffer = parts.pop() || "";
-
         for (const block of parts) {
-          const line = block.trim();
-          if (!line.startsWith("data:")) continue;
-          let evt;
-          try {
-            evt = JSON.parse(line.slice(5).trim());
-          } catch {
-            continue;
-          }
-          if (evt.type === "delta" && evt.text) {
-            fullReply += evt.text;
-            typingDiv.innerHTML = renderSimpleMarkdown(fullReply);
-            typingDiv.scrollIntoView({ behavior: "auto", block: "end" });
-          } else if (evt.type === "error") {
-            throw new Error(evt.detail || "Chyba streamování odpovědi.");
-          }
+          handleSseBlock(block);
         }
+      }
+      buffer += decoder.decode();
+      if (buffer.trim()) {
+        handleSseBlock(buffer);
       }
 
       if (!fullReply.trim()) {
         throw new Error("AI Kouč vrátil prázdnou odpověď.");
       }
+      if (usedFallback) {
+        showToast("Hlavní model byl vytížený — odpověděl rychlý záložní model ⚡");
+      }
       coachHistory.push({ role: "user", text: text || "Přiložená fotka" });
       coachHistory.push({ role: "assistant", text: fullReply });
     } catch (err) {
-      const msg = err.name === "AbortError" ? "Vypršel časový limit odpovědi (60 s). Zkus to znovu." : err.message;
-      typingDiv.innerHTML = `<span style="color: var(--danger);">${escapeHtml(msg)}</span>`;
+      const msg = err.name === "AbortError" ? "Vypršel časový limit odpovědi (65 s). Zkus to znovu." : err.message;
+      typingDiv.innerHTML = `<div style="color: var(--danger);">${escapeHtml(msg)}</div>`;
+      if (text && !imgFile) {
+        const retryBtn = document.createElement("button");
+        retryBtn.type = "button";
+        retryBtn.className = "btn btn-secondary btn-sm";
+        retryBtn.style.marginTop = "8px";
+        retryBtn.textContent = "↻ Zkusit znovu";
+        retryBtn.addEventListener("click", () => {
+          if (coachBusy) return;
+          userDiv.remove();
+          typingDiv.remove();
+          sendCoachMessage(text);
+        });
+        typingDiv.appendChild(retryBtn);
+      }
     } finally {
       clearTimeout(timer);
       coachBusy = false;
