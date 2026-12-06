@@ -153,11 +153,9 @@ class MealAnalyzer:
         return self.model, self.thinking_level
 
     def _ensure_fresh_client(self) -> None:
-        """Reset cached HTTP client if idle >45s to avoid stale Railway keep-alive sockets."""
-        now = time.monotonic()
-        if self._last_call_ts > 0 and (now - self._last_call_ts) > 45.0:
-            self._reset_client()
-        self._last_call_ts = now
+        """Always use a clean client to prevent stale/stuck HTTP/2 keep-alive sockets in httpx2."""
+        self._reset_client()
+        self._last_call_ts = time.monotonic()
 
     def _call_resilient(
         self,
@@ -395,7 +393,7 @@ class MealAnalyzer:
             "input": input_payload,
             "generation_config": {"thinking_level": thinking_level},
             "stream": True,
-            "timeout": 45.0,
+            "timeout": 25.0,
             "automatic_continuation": False,
         }
         if previous_interaction_id:
@@ -404,6 +402,7 @@ class MealAnalyzer:
         t0 = time.monotonic()
         final_interaction_id = previous_interaction_id
         emitted_any = False
+        stream = None
 
         try:
             stream = self.client.interactions.create(**call_kwargs)
@@ -447,3 +446,9 @@ class MealAnalyzer:
                 yield {"type": "done", "interaction_id": new_id, "model": actual_model}
             else:
                 yield {"type": "error", "detail": str(exc)}
+        finally:
+            if stream is not None and hasattr(stream, "close"):
+                try:
+                    stream.close()
+                except Exception:
+                    pass

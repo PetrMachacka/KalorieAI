@@ -1,8 +1,8 @@
-const CACHE_NAME = "kalorie-ai-v30";
+const CACHE_NAME = "kalorie-ai-v32";
 const STATIC_ASSETS = [
   "/",
-  "/static/styles.css?v=30",
-  "/static/app.js?v=30",
+  "/static/styles.css?v=32",
+  "/static/app.js?v=32",
   "/static/manifest.webmanifest",
   "/static/icons/icon-192.png",
   "/static/icons/icon-512.png",

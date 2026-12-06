@@ -54,6 +54,7 @@
   let coachInteractionId = null;
   let coachImageFile = null;
   let coachBusy = false;
+  let analyzeBusy = false;
 
   // --- DOM refs ---
   const el = (id) => document.getElementById(id);
@@ -699,6 +700,7 @@
 
   async function handleAnalyzeSubmit(e) {
     e.preventDefault();
+    if (analyzeBusy) return;
     const text = el("mealTextInput").value.trim();
     const errorBox = el("analyzeError");
     errorBox.classList.add("hidden");
@@ -709,6 +711,7 @@
       return;
     }
 
+    analyzeBusy = true;
     const btn = el("analyzeBtn");
     btn.disabled = true;
     btn.textContent = "Pracuji...";
@@ -741,6 +744,7 @@
       errorBox.textContent = err.message;
       errorBox.classList.remove("hidden");
     } finally {
+      analyzeBusy = false;
       stopAnalyzingAnimation();
       btn.disabled = false;
       btn.textContent = "Analyzovat";
@@ -1956,7 +1960,19 @@
 
     for (const rawLine of lines) {
       const line = rawLine.trim();
-      if (/^[-*•]\s+/.test(line)) {
+      if (/^---+$/.test(line)) {
+        if (inList) {
+          html += "</ul>";
+          inList = false;
+        }
+        html += `<hr style="border:none;border-top:1px solid var(--border);margin:8px 0;" />`;
+      } else if (/^#{1,3}\s+/.test(line)) {
+        if (inList) {
+          html += "</ul>";
+          inList = false;
+        }
+        html += `<p style="font-weight:700;margin-top:8px;">${formatInline(line.replace(/^#{1,3}\s+/, ""))}</p>`;
+      } else if (/^[-*•]\s+/.test(line)) {
         if (!inList) {
           html += "<ul>";
           inList = true;
@@ -2035,6 +2051,8 @@
     coachBusy = true;
     el("coachSendBtn").disabled = true;
 
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 60000);
     try {
       const fd = new FormData();
       if (text) fd.append("message", text);
@@ -2045,7 +2063,7 @@
         fd.append("image", compressed);
       }
 
-      const res = await fetch("/api/coach/stream", { method: "POST", body: fd });
+      const res = await fetch("/api/coach/stream", { method: "POST", body: fd, signal: controller.signal });
       if (res.status === 401) {
         showAuthOverlay();
         throw new Error("Vyžadováno přihlášení.");
@@ -2092,8 +2110,10 @@
         throw new Error("AI Kouč vrátil prázdnou odpověď.");
       }
     } catch (err) {
-      typingDiv.innerHTML = `<span style="color: var(--danger);">${escapeHtml(err.message)}</span>`;
+      const msg = err.name === "AbortError" ? "Vypršel časový limit odpovědi (60 s). Zkus to znovu." : err.message;
+      typingDiv.innerHTML = `<span style="color: var(--danger);">${escapeHtml(msg)}</span>`;
     } finally {
+      clearTimeout(timer);
       coachBusy = false;
       el("coachSendBtn").disabled = false;
     }
