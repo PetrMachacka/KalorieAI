@@ -51,7 +51,7 @@
   let activeTab = "diary";
   let savedFavoritesCache = [];
   let savedRecentCache = [];
-  let coachInteractionId = null;
+  let coachHistory = [];
   let coachImageFile = null;
   let coachBusy = false;
   let analyzeBusy = false;
@@ -2017,7 +2017,7 @@
   }
 
   function resetCoachChat() {
-    coachInteractionId = null;
+    coachHistory = [];
     clearCoachImage();
     if (el("coachMessages")) el("coachMessages").innerHTML = "";
     el("coachEmptyState")?.classList.remove("hidden");
@@ -2057,7 +2057,9 @@
       const fd = new FormData();
       if (text) fd.append("message", text);
       fd.append("target_date", currentDate);
-      if (coachInteractionId) fd.append("interaction_id", coachInteractionId);
+      if (coachHistory.length > 0) {
+        fd.append("history_json", JSON.stringify(coachHistory.slice(-8)));
+      }
       if (imgFile) {
         const compressed = await compressImageFile(imgFile, 1024, 0.8);
         fd.append("image", compressed);
@@ -2098,8 +2100,6 @@
             fullReply += evt.text;
             typingDiv.innerHTML = renderSimpleMarkdown(fullReply);
             typingDiv.scrollIntoView({ behavior: "auto", block: "end" });
-          } else if (evt.type === "done") {
-            if (evt.interaction_id) coachInteractionId = evt.interaction_id;
           } else if (evt.type === "error") {
             throw new Error(evt.detail || "Chyba streamování odpovědi.");
           }
@@ -2109,6 +2109,8 @@
       if (!fullReply.trim()) {
         throw new Error("AI Kouč vrátil prázdnou odpověď.");
       }
+      coachHistory.push({ role: "user", text: text || "Přiložená fotka" });
+      coachHistory.push({ role: "assistant", text: fullReply });
     } catch (err) {
       const msg = err.name === "AbortError" ? "Vypršel časový limit odpovědi (60 s). Zkus to znovu." : err.message;
       typingDiv.innerHTML = `<span style="color: var(--danger);">${escapeHtml(msg)}</span>`;

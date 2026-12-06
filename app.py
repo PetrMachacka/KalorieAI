@@ -451,7 +451,7 @@ async def refine_meal(payload: RefineRequest, user: dict[str, Any] = Depends(req
 async def coach_chat(
     message: Optional[str] = Form(default=None),
     target_date: Optional[date] = Form(default=None),
-    interaction_id: Optional[str] = Form(default=None),
+    history_json: Optional[str] = Form(default=None),
     image: Optional[UploadFile] = File(default=None),
     user: dict[str, Any] = Depends(require_user),
 ):
@@ -469,6 +469,15 @@ async def coach_chat(
     if not clean_msg and not image_bytes:
         raise HTTPException(status_code=400, detail="Napiš dotaz nebo přilož fotku.")
 
+    history = None
+    if history_json:
+        try:
+            parsed = json.loads(history_json)
+            if isinstance(parsed, list):
+                history = parsed
+        except Exception:
+            history = None
+
     day = target_date or date.today()
     context_data = db.get_coach_context(user["id"], day)
     analyzer = _get_analyzer_for_user(user)
@@ -481,7 +490,7 @@ async def coach_chat(
             analyzer.coach_chat,
             message=clean_msg,
             context_data=context_data,
-            previous_interaction_id=(interaction_id or "").strip() or None,
+            history=history,
             image_bytes=image_bytes,
             image_mime_type=mime_type,
             accurate_model_override=user_accurate_model,
@@ -502,7 +511,7 @@ async def coach_chat(
 async def coach_chat_stream_endpoint(
     message: Optional[str] = Form(default=None),
     target_date: Optional[date] = Form(default=None),
-    interaction_id: Optional[str] = Form(default=None),
+    history_json: Optional[str] = Form(default=None),
     image: Optional[UploadFile] = File(default=None),
     user: dict[str, Any] = Depends(require_user),
 ):
@@ -520,6 +529,15 @@ async def coach_chat_stream_endpoint(
     if not clean_msg and not image_bytes:
         raise HTTPException(status_code=400, detail="Napiš dotaz nebo přilož fotku.")
 
+    history = None
+    if history_json:
+        try:
+            parsed = json.loads(history_json)
+            if isinstance(parsed, list):
+                history = parsed
+        except Exception:
+            history = None
+
     day = target_date or date.today()
     context_data = db.get_coach_context(user["id"], day)
     analyzer = _get_analyzer_for_user(user)
@@ -531,7 +549,7 @@ async def coach_chat_stream_endpoint(
             for item in analyzer.coach_chat_stream(
                 message=clean_msg,
                 context_data=context_data,
-                previous_interaction_id=(interaction_id or "").strip() or None,
+                history=history,
                 image_bytes=image_bytes,
                 image_mime_type=mime_type,
                 accurate_model_override=user_accurate_model,

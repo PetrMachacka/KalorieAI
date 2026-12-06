@@ -340,12 +340,13 @@ class MealAnalyzer:
         *,
         message: str,
         context_data: dict[str, Any],
+        history: Optional[list[dict[str, str]]] = None,
         previous_interaction_id: Optional[str] = None,
         image_bytes: Optional[bytes] = None,
         image_mime_type: str = "image/jpeg",
         accurate_model_override: Optional[str] = None,
     ) -> tuple[str, str, str]:
-        """Run a multi-turn coaching chat grounded in the user's live tracker data."""
+        """Run a stateless multi-turn coaching chat grounded in the user's live tracker data."""
         import json
 
         model_name, thinking_level = self.resolve_model_config("accurate", accurate_model_override)
@@ -353,38 +354,49 @@ class MealAnalyzer:
             context_json=json.dumps(context_data, ensure_ascii=False)
         )
 
+        prompt_text = self._format_coach_prompt(message, history)
         if image_bytes is not None:
             input_payload: Any = [
-                {"type": "text", "text": message.strip() or "Podívej se na tento obrázek a poraď mi podle mých dnešních maker."},
+                {"type": "text", "text": prompt_text},
                 _image_bytes_as_content(image_bytes, image_mime_type),
             ]
         else:
-            input_payload = message.strip()
-
-        call_kwargs: dict[str, Any] = {
-            "system_instruction": system_instruction,
-            "input": input_payload,
-        }
-        if previous_interaction_id:
-            call_kwargs["previous_interaction_id"] = previous_interaction_id
+            input_payload = prompt_text
 
         interaction, actual_model, _ = self._call_resilient(
             model_name=model_name,
             thinking_level=thinking_level,
             allow_model_fallback=True,
-            **call_kwargs,
+            system_instruction=system_instruction,
+            input=input_payload,
+            store=False,
         )
 
         reply = (interaction.output_text or "").strip()
         if not reply:
             raise RuntimeError("AI Kouč vrátil prázdnou odpověď.")
-        return reply, interaction.id, actual_model
+        return reply, getattr(interaction, "id", "") or "stateless", actual_model
+
+    @staticmethod
+    def _format_coach_prompt(message: str, history: Optional[list[dict[str, str]]] = None) -> str:
+        clean_msg = (message or "").strip() or "Podívej se na tento obrázek a poraď mi podle mých dnešních maker."
+        if not history:
+            return clean_msg
+        lines = ["Předchozí konverzace:"]
+        for turn in history[-8:]:
+            role = "Uživatel" if turn.get("role") == "user" else "Kouč"
+            txt = str(turn.get("text") or "").strip()
+            if txt:
+                lines.append(f"{role}: {txt[:800]}")
+        lines.append(f"\nNový dotaz uživatele: {clean_msg}")
+        return "\n".join(lines)
 
     def coach_chat_stream(
         self,
         *,
         message: str,
         context_data: dict[str, Any],
+        history: Optional[list[dict[str, str]]] = None,
         previous_interaction_id: Optional[str] = None,
         image_bytes: Optional[bytes] = None,
         image_mime_type: str = "image/jpeg",
@@ -399,17 +411,14 @@ class MealAnalyzer:
             context_json=json.dumps(context_data, ensure_ascii=False)
         )
 
+        prompt_text = self._format_coach_prompt(message, history)
         if image_bytes is not None:
             input_payload: Any = [
-                {
-                    "type": "text",
-                    "text": message.strip()
-                    or "Podívej se na tento obrázek a poraď mi podle mých dnešních maker.",
-                },
+                {"type": "text", "text": prompt_text},
                 _image_bytes_as_content(image_bytes, image_mime_type),
             ]
         else:
-            input_payload = message.strip()
+            input_payload = prompt_text
 
         call_kwargs: dict[str, Any] = {
             "model": model_name,
@@ -417,14 +426,12 @@ class MealAnalyzer:
             "input": input_payload,
             "generation_config": {"thinking_level": thinking_level},
             "stream": True,
+            "store": False,
             "timeout": 25.0,
             "automatic_continuation": False,
         }
-        if previous_interaction_id:
-            call_kwargs["previous_interaction_id"] = previous_interaction_id
 
         t0 = time.monotonic()
-        final_interaction_id = previous_interaction_id
         emitted_any = False
         stream = None
 
@@ -432,36 +439,27 @@ class MealAnalyzer:
             stream = self.client.interactions.create(**call_kwargs)
             for event in stream:
                 etype = getattr(event, "event_type", None)
-                if etype == "interaction.created":
-                    inter = getattr(event, "interaction", None)
-                    if inter and getattr(inter, "id", None):
-                        final_interaction_id = inter.id
-                elif etype == "step.delta":
+                if etype == "step.delta":
                     delta = getattr(event, "delta", None)
                     if delta and getattr(delta, "type", None) == "text":
                         chunk = getattr(delta, "text", "")
                         if chunk:
                             emitted_any = True
                             yield {"type": "delta", "text": chunk}
-                elif etype == "interaction.completed":
-                    inter = getattr(event, "interaction", None)
-                    if inter and getattr(inter, "id", None):
-                        final_interaction_id = inter.id
             logger.info("Coach stream completed in %.1fs (model=%s)", time.monotonic() - t0, model_name)
             yield {
                 "type": "done",
-                "interaction_id": final_interaction_id,
+                "interaction_id": "stateless",
                 "model": model_name,
             }
         except Exception as exc:
             self._reset_client()
             logger.warning("Coach stream failed after %.1fs: %s", time.monotonic() - t0, exc)
             if not emitted_any:
-                # Fallback cleanly to non-streaming resilient call (including Flash-Lite fallback)
                 reply, new_id, actual_model = self.coach_chat(
                     message=message,
                     context_data=context_data,
-                    previous_interaction_id=previous_interaction_id,
+                    history=history,
                     image_bytes=image_bytes,
                     image_mime_type=image_mime_type,
                     accurate_model_override=accurate_model_override,
