@@ -2037,6 +2037,18 @@ select:focus {
   font-size: 0.84rem;
 }
 
+.coach-msg-meta {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  font-size: 0.72rem;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+}
+
 .coach-composer {
   padding: 10px 12px;
   position: sticky;

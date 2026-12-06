@@ -24,7 +24,12 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from calorie_tracker import CalorieDB, FoodItem, MealAnalyzer, MealLog, UserGoals
-from calorie_tracker.analyzer import ALLOWED_ACCURATE_MODELS, format_user_error
+from calorie_tracker.analyzer import (
+    ALLOWED_ACCURATE_MODELS,
+    DEFAULT_MODEL,
+    clear_model_cooldowns,
+    format_user_error,
+)
 from calorie_tracker.barcode import fetch_off_product, normalize_barcode
 from calorie_tracker.schemas import MealType
 from calorie_tracker.security import (
@@ -86,10 +91,14 @@ def _resolve_user_api_key(user: dict[str, Any]) -> tuple[Optional[str], str]:
     return None, "none"
 
 
+def _get_user_accurate_model(user: dict[str, Any]) -> str:
+    raw_model = user.get("accurate_model") or DEFAULT_MODEL
+    return raw_model if raw_model in ALLOWED_ACCURATE_MODELS else DEFAULT_MODEL
+
+
 def _public_user(user: dict[str, Any]) -> dict[str, Any]:
     api_key, source = _resolve_user_api_key(user)
-    raw_model = user.get("accurate_model") or "gemini-3.6-flash"
-    safe_model = raw_model if raw_model in ALLOWED_ACCURATE_MODELS else "gemini-3.6-flash"
+    safe_model = _get_user_accurate_model(user)
     return {
         "id": user["id"],
         "username": user["username"],
@@ -301,6 +310,8 @@ def update_api_key(payload: ApiKeyUpdateRequest, user: dict[str, Any] = Depends(
     clean_key = payload.gemini_api_key.strip()
     enc_key = encrypt_api_key(clean_key) if clean_key else None
     updated = db.set_user_api_key(user["id"], enc_key)
+    if clean_key:
+        clear_model_cooldowns(clean_key)
     return {"user": _public_user(updated)}
 
 
@@ -311,6 +322,9 @@ def update_preferences(payload: PreferencesUpdateRequest, user: dict[str, Any] =
         if payload.accurate_model not in ALLOWED_ACCURATE_MODELS:
             raise HTTPException(status_code=400, detail="Nepodporovaný model.")
         updated = db.set_user_accurate_model(user["id"], payload.accurate_model)
+        api_key, _ = _resolve_user_api_key(updated)
+        if api_key:
+            clear_model_cooldowns(api_key)
     if payload.water_goal_ml is not None or payload.supplements is not None:
         updated = db.set_user_habit_config(
             user["id"],
@@ -351,8 +365,7 @@ async def analyze_meal(
         )
 
     analyzer = _get_analyzer_for_user(user)
-    raw_model = user.get("accurate_model") or "gemini-3.6-flash"
-    user_accurate_model = raw_model if raw_model in ALLOWED_ACCURATE_MODELS else "gemini-3.6-flash"
+    user_accurate_model = _get_user_accurate_model(user)
     model_name, thinking_level = analyzer.resolve_model_config(selected_mode, user_accurate_model)
     t0 = time.monotonic()
     logger.info(
@@ -403,8 +416,7 @@ async def refine_meal(payload: RefineRequest, user: dict[str, Any] = Depends(req
     analyzer = _get_analyzer_for_user(user)
     selected_mode = "fast" if payload.mode == "fast" else "accurate"
     t0 = time.monotonic()
-    raw_model = user.get("accurate_model") or "gemini-3.6-flash"
-    user_accurate_model = raw_model if raw_model in ALLOWED_ACCURATE_MODELS else "gemini-3.6-flash"
+    user_accurate_model = _get_user_accurate_model(user)
     try:
         result = await analyzer.refine_async(
             payload.interaction_id,
@@ -472,8 +484,7 @@ async def coach_chat(
     day = target_date or date.today()
     context_data = db.get_coach_context(user["id"], day)
     analyzer = _get_analyzer_for_user(user)
-    raw_model = user.get("accurate_model") or "gemini-3.6-flash"
-    user_accurate_model = raw_model if raw_model in ALLOWED_ACCURATE_MODELS else "gemini-3.6-flash"
+    user_accurate_model = _get_user_accurate_model(user)
 
     t0 = time.monotonic()
     try:
@@ -532,8 +543,7 @@ async def coach_chat_stream_endpoint(
     day = target_date or date.today()
     context_data = db.get_coach_context(user["id"], day)
     analyzer = _get_analyzer_for_user(user)
-    raw_model = user.get("accurate_model") or "gemini-3.6-flash"
-    user_accurate_model = raw_model if raw_model in ALLOWED_ACCURATE_MODELS else "gemini-3.6-flash"
+    user_accurate_model = _get_user_accurate_model(user)
 
     async def event_generator():
         try:
@@ -620,8 +630,7 @@ async def save_barcode_from_label(
     mime_type = image.content_type if (image.content_type and image.content_type.startswith("image/")) else "image/jpeg"
 
     analyzer = _get_analyzer_for_user(user)
-    raw_model = user.get("accurate_model") or "gemini-3.6-flash"
-    user_accurate_model = raw_model if raw_model in ALLOWED_ACCURATE_MODELS else "gemini-3.6-flash"
+    user_accurate_model = _get_user_accurate_model(user)
 
     name_hint = f" Název produktu: {product_name.strip()}." if (product_name and product_name.strip()) else ""
     prompt = (

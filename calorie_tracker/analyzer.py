@@ -5,16 +5,20 @@ Architecture notes (reliability on cloud containers & Free Tier keys):
 - Dedicated per-attempt httpx2.AsyncClient (HTTP/1.1, Happy Eyeballs via AnyIO, closed in finally).
 - Disables hidden SDK retries (`retry_options={"attempts": 1}`) so 429/503/Retry-After never sleep
   silently for 60-240s; instead failures surface immediately, get logged with status & latency,
-  and fall back across distinct model quota buckets (`gemini-3.6-flash` -> `gemini-3.5-flash-lite`
-  -> `gemini-3.1-flash-lite`).
+  and cascade across distinct Free Tier model quota buckets:
+  `gemini-4-hydrogen` (20 RPD) -> `gemini-3.8-flash` (20 RPD) -> `gemini-3.6-flash` (20 RPD)
+  -> `gemini-3.5-flash-lite` (500 RPD) -> `gemini-3.1-flash-lite`.
+- Lightweight per-(API-key, model) cooldown cache skips rate-limited/congested tiers in 0 ms
+  and automatically retries higher tiers once cooldown expires (e.g. after 9:00 AM daily reset).
 - Enforces hard wall-clock deadlines with `asyncio.wait_for` (including time-to-first-token on SSE
-  streams so server keepalives or queued streams can never hang indefinitely).
+  streams and a total cascade deadline across tiers).
 """
 
 from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import logging
 import mimetypes
@@ -48,39 +52,108 @@ AKTUÁLNÍ DATA UŽIVATELE (JSON):
 
 logger = logging.getLogger("uvicorn.error")
 
-DEFAULT_MODEL = "gemini-3.6-flash"
-DEFAULT_THINKING_LEVEL = "minimal"
-FALLBACK_MODEL_1 = "gemini-3.5-flash-lite"
-FALLBACK_MODEL_2 = "gemini-3.1-flash-lite"
-FALLBACK_THINKING_LEVEL = "minimal"
+DEFAULT_MODEL = "gemini-4-hydrogen"
+DEFAULT_THINKING_LEVEL = "low"
+FAST_MODEL = "gemini-3.5-flash-lite"
+FAST_THINKING_LEVEL = "minimal"
+EMERGENCY_LITE_MODEL = "gemini-3.1-flash-lite"
 
-DEFAULT_PRIMARY_TIMEOUT_SECONDS = 16.0
-DEFAULT_FALLBACK_TIMEOUT_SECONDS = 14.0
-DEFAULT_FIRST_TOKEN_TIMEOUT_SECONDS = 14.0
+# Full Free Tier waterfall: 20 RPD -> 20 RPD -> 20 RPD -> 500 RPD -> Lite backup
+FREE_TIER_CASCADE: tuple[tuple[str, str], ...] = (
+    ("gemini-4-hydrogen", "low"),
+    ("gemini-3.8-flash", "low"),
+    ("gemini-3.6-flash", "minimal"),
+    ("gemini-3.5-flash-lite", "minimal"),
+    ("gemini-3.1-flash-lite", "minimal"),
+)
+
+# Per-model wall-clock budgets (unary / SSE time-to-first-token)
+MODEL_UNARY_TIMEOUTS: dict[str, float] = {
+    "gemini-4-hydrogen": 18.0,
+    "gemini-3.8-flash": 17.0,
+    "gemini-3.6-flash": 14.0,
+    "gemini-3.5-flash-lite": 12.0,
+    "gemini-3.1-flash-lite": 12.0,
+}
+MODEL_FIRST_TOKEN_TIMEOUTS: dict[str, float] = {
+    "gemini-4-hydrogen": 15.0,
+    "gemini-3.8-flash": 14.0,
+    "gemini-3.6-flash": 12.0,
+    "gemini-3.5-flash-lite": 10.0,
+    "gemini-3.1-flash-lite": 10.0,
+}
+
+DEFAULT_PRIMARY_TIMEOUT_SECONDS = 18.0
 DEFAULT_STREAM_CHUNK_TIMEOUT_SECONDS = 18.0
 DEFAULT_STREAM_TOTAL_TIMEOUT_SECONDS = 55.0
+TOTAL_UNARY_CASCADE_BUDGET_SECONDS = 48.0
+TOTAL_STREAM_FIRST_TOKEN_BUDGET_SECONDS = 45.0
+
+# Cooldown durations for skipping exhausted / temporarily congested models in 0 ms
+COOLDOWN_RPD_SECONDS = 600.0  # 10 min for daily quota 429 (auto-recovers after daily reset)
+COOLDOWN_RPM_SECONDS = 65.0  # 65s for per-minute 429
+COOLDOWN_TRANSIENT_SECONDS = 45.0  # 45s for 503 / timeout congestion
 
 AnalysisMode = Literal["accurate", "fast"]
 
 ACCURATE_MODEL_CONFIGS: dict[str, str] = {
-    "gemini-3.6-flash": "minimal",
-    "gemini-3.8-flash": "low",
     "gemini-4-hydrogen": "low",
+    "gemini-3.8-flash": "low",
+    "gemini-3.6-flash": "minimal",
 }
 ALLOWED_ACCURATE_MODELS = tuple(ACCURATE_MODEL_CONFIGS.keys())
 
 MODE_PRESETS: dict[AnalysisMode, tuple[str, str]] = {
-    "accurate": ("gemini-3.6-flash", "minimal"),
+    "accurate": ("gemini-4-hydrogen", "low"),
     "fast": ("gemini-3.5-flash-lite", "minimal"),
 }
 
 MODEL_FRIENDLY_NAMES: dict[str, str] = {
-    "gemini-3.6-flash": "Gemini 3.6 Flash",
-    "gemini-3.8-flash": "Gemini 3.8 Flash",
     "gemini-4-hydrogen": "Gemini 4 Hydrogen",
+    "gemini-3.8-flash": "Gemini 3.8 Flash",
+    "gemini-3.6-flash": "Gemini 3.6 Flash",
     "gemini-3.5-flash-lite": "Gemini 3.5 Flash-Lite",
     "gemini-3.1-flash-lite": "Gemini 3.1 Flash-Lite",
 }
+
+# In-memory cooldown map: (api_key_fingerprint, model_name) -> (expires_monotonic, reason)
+_MODEL_COOLDOWNS: dict[tuple[str, str], tuple[float, str]] = {}
+
+
+def _key_fingerprint(api_key: Optional[str]) -> str:
+    raw = (api_key or os.getenv("GEMINI_API_KEY") or "default").strip()
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+
+
+def _get_cooldown_reason(key_fp: str, model_name: str, now: Optional[float] = None) -> Optional[str]:
+    ts = time.monotonic() if now is None else now
+    entry = _MODEL_COOLDOWNS.get((key_fp, model_name))
+    if entry is None:
+        return None
+    expires_at, reason = entry
+    if ts >= expires_at:
+        _MODEL_COOLDOWNS.pop((key_fp, model_name), None)
+        return None
+    return reason
+
+
+def _mark_model_cooldown(key_fp: str, model_name: str, duration_s: float, reason: str) -> None:
+    if len(_MODEL_COOLDOWNS) > 512:
+        now = time.monotonic()
+        expired = [k for k, (exp, _) in _MODEL_COOLDOWNS.items() if now >= exp]
+        for k in expired:
+            _MODEL_COOLDOWNS.pop(k, None)
+    _MODEL_COOLDOWNS[(key_fp, model_name)] = (time.monotonic() + duration_s, reason)
+
+
+def clear_model_cooldowns(api_key: Optional[str] = None) -> None:
+    """Clear cached cooldowns for a specific API key (or all keys if api_key is None)."""
+    if api_key is None:
+        _MODEL_COOLDOWNS.clear()
+        return
+    key_fp = _key_fingerprint(api_key)
+    for k in [k for k in _MODEL_COOLDOWNS if k[0] == key_fp]:
+        _MODEL_COOLDOWNS.pop(k, None)
 
 
 @dataclass
@@ -143,7 +216,7 @@ def _extract_status_code(exc: BaseException) -> Optional[int]:
 
 
 def _is_auth_or_permanent_error(exc: BaseException) -> bool:
-    """Return True for hard credential/request errors where trying another model cannot help."""
+    """Return True for hard credential errors where trying another model cannot help."""
     status = _extract_status_code(exc)
     msg = str(exc).lower()
     if "api_key_invalid" in msg or "api key not valid" in msg or "permission_denied" in msg:
@@ -166,10 +239,34 @@ def _is_rate_limit_error(exc: BaseException) -> bool:
     )
 
 
+def _is_daily_quota_error(exc: BaseException) -> bool:
+    msg = str(exc).lower()
+    return any(
+        marker in msg
+        for marker in ("perday", "per_day", "requestsperday", "daily", "rpd")
+    )
+
+
 def _is_timeout_error(exc: BaseException) -> bool:
     return isinstance(exc, (asyncio.TimeoutError, TimeoutError, httpx2.TimeoutException)) or (
         type(exc).__name__ == "APITimeoutError"
     )
+
+
+def _cooldown_for_exception(exc: BaseException) -> tuple[float, str]:
+    """Determine (cooldown_seconds, short_reason) for a failed model attempt."""
+    if _is_rate_limit_error(exc):
+        if _is_daily_quota_error(exc):
+            return COOLDOWN_RPD_SECONDS, "429_daily"
+        return COOLDOWN_RPM_SECONDS, "429_rpm"
+    status = _extract_status_code(exc)
+    if status in (404,):
+        return COOLDOWN_RPD_SECONDS, "404_unavailable"
+    if _is_timeout_error(exc):
+        return COOLDOWN_TRANSIENT_SECONDS, "timeout"
+    if status in (500, 502, 503, 504):
+        return COOLDOWN_TRANSIENT_SECONDS, f"http_{status}"
+    return 0.0, ""
 
 
 def format_user_error(exc: BaseException) -> str:
@@ -183,8 +280,8 @@ def format_user_error(exc: BaseException) -> str:
         return "Gemini API klíč nemá oprávnění pro tento požadavek (403). Zkontroluj nastavení v Google AI Studio."
     if _is_rate_limit_error(exc):
         return (
-            "Překročen limit Gemini API (429 — Free Tier má omezený počet požadavků za minutu). "
-            "Počkej prosím 15–30 s a zkus to znovu."
+            "Překročen limit Gemini API na všech modelech kaskády (429 — Free Tier limit). "
+            "Počkej prosím 30–60 s a zkus to znovu."
         )
     if _is_timeout_error(exc):
         return "Gemini neodpověděl v časovém limitu ani na záložních modelech. Zkus to prosím za chvíli znovu."
@@ -196,7 +293,7 @@ def format_user_error(exc: BaseException) -> str:
 
 
 class MealAnalyzer:
-    """Stateless, concurrency-safe Gemini Interactions client for meal analysis & AI Coach."""
+    """Stateless, concurrency-safe Gemini Interactions client with 4-tier Free Tier waterfall."""
 
     def __init__(
         self,
@@ -205,21 +302,24 @@ class MealAnalyzer:
         thinking_level: Optional[str] = None,
         timeout_seconds: Optional[float] = None,
         base_url: Optional[str] = None,
+        use_cooldowns: bool = True,
     ) -> None:
         self._api_key = api_key
+        self._key_fp = _key_fingerprint(api_key)
         self._base_url = base_url
+        self._use_cooldowns = use_cooldowns
         self.model = model or os.getenv("GEMINI_MODEL", DEFAULT_MODEL)
         self.thinking_level = thinking_level or os.getenv(
-            "GEMINI_THINKING_LEVEL", DEFAULT_THINKING_LEVEL
+            "GEMINI_THINKING_LEVEL",
+            ACCURATE_MODEL_CONFIGS.get(self.model, DEFAULT_THINKING_LEVEL),
         )
         env_timeout = os.getenv("GEMINI_TIMEOUT_SECONDS")
-        if timeout_seconds is not None:
-            self.timeout_seconds = float(timeout_seconds)
-        elif env_timeout:
-            self.timeout_seconds = float(env_timeout)
-        else:
-            self.timeout_seconds = DEFAULT_PRIMARY_TIMEOUT_SECONDS
-
+        self._custom_timeout: Optional[float] = (
+            float(timeout_seconds)
+            if timeout_seconds is not None
+            else (float(env_timeout) if env_timeout else None)
+        )
+        self.timeout_seconds = self._custom_timeout or DEFAULT_PRIMARY_TIMEOUT_SECONDS
         self._response_format: dict[str, Any] = {
             "type": "text",
             "mime_type": "application/json",
@@ -228,11 +328,7 @@ class MealAnalyzer:
 
     @asynccontextmanager
     async def _open_async_client(self, read_timeout: float) -> AsyncIterator[genai.Client]:
-        """Create an isolated per-attempt async Gemini client with SDK retries disabled.
-
-        Uses HTTP/1.1 + AnyIO Happy Eyeballs (IPv6/IPv4 automatic race) and guarantees
-        clean closure on completion, timeout, or task cancellation.
-        """
+        """Create an isolated per-attempt async Gemini client with SDK retries disabled."""
         safe_read = max(1.0, float(read_timeout))
         transport = httpx2.AsyncHTTPTransport(http2=False)
         http_client = httpx2.AsyncClient(
@@ -279,46 +375,110 @@ class MealAnalyzer:
             return MODE_PRESETS["accurate"]
         return self.model, self.thinking_level
 
+    def _ordered_cascade_for_start(
+        self, model_name: str, thinking_level: str, *, allow_model_fallback: bool
+    ) -> list[tuple[str, str]]:
+        """Build full ordered cascade starting at `model_name` and stepping down Free Tier levels."""
+        if not allow_model_fallback:
+            return [(model_name, thinking_level)]
+
+        if model_name == FAST_MODEL:
+            raw = [
+                (FAST_MODEL, FAST_THINKING_LEVEL),
+                (EMERGENCY_LITE_MODEL, FAST_THINKING_LEVEL),
+                ("gemini-3.6-flash", "minimal"),
+                ("gemini-3.8-flash", "low"),
+            ]
+        elif model_name == "gemini-3.6-flash":
+            raw = [
+                ("gemini-3.6-flash", "minimal"),
+                ("gemini-3.8-flash", "low"),
+                ("gemini-3.5-flash-lite", "minimal"),
+                ("gemini-3.1-flash-lite", "minimal"),
+            ]
+        elif model_name == "gemini-3.8-flash":
+            raw = [
+                ("gemini-3.8-flash", "low"),
+                ("gemini-3.6-flash", "minimal"),
+                ("gemini-3.5-flash-lite", "minimal"),
+                ("gemini-3.1-flash-lite", "minimal"),
+            ]
+        else:
+            # Default full waterfall starting from gemini-4-hydrogen (or custom model)
+            raw = [(model_name, thinking_level), *FREE_TIER_CASCADE]
+
+        seen: set[str] = set()
+        deduped: list[tuple[str, str]] = []
+        for m, t in raw:
+            if m not in seen:
+                seen.add(m)
+                deduped.append((m, t))
+        return deduped
+
     def _build_attempt_plan(
         self,
         model_name: str,
         thinking_level: str,
         *,
         allow_model_fallback: bool,
-        primary_timeout: float,
-        fallback_timeout: float,
-    ) -> list[tuple[str, str, float, bool]]:
-        """Build an ordered list of (model, thinking_level, wall_timeout_s, is_fallback).
+        for_stream: bool,
+        has_image: bool = False,
+        timeout_override: Optional[float] = None,
+    ) -> tuple[list[tuple[str, str, float, bool]], list[str]]:
+        """Return (plan, skipped_models) where plan items are (model, thinking, timeout_s, is_fallback).
 
-        Fallbacks switch across distinct models so each attempt gets an independent
-        Free Tier RPM/TPM quota bucket and inference pool.
+        Skips models currently in cooldown (0 ms overhead) while ensuring at least one model
+        is always attempted even if every model is in cooldown.
         """
-        plan: list[tuple[str, str, float, bool]] = [
-            (model_name, thinking_level, primary_timeout, False)
-        ]
-        if not allow_model_fallback:
-            return plan
+        full_chain = self._ordered_cascade_for_start(
+            model_name, thinking_level, allow_model_fallback=allow_model_fallback
+        )
 
-        candidates: list[tuple[str, str]] = [
-            (FALLBACK_MODEL_1, FALLBACK_THINKING_LEVEL),
-            (FALLBACK_MODEL_2, FALLBACK_THINKING_LEVEL),
-            (DEFAULT_MODEL, DEFAULT_THINKING_LEVEL),
-        ]
-        # If user chose a slower reasoning model (3.8-flash / 4-hydrogen), try 3.6-flash first on fallback
-        if model_name not in (DEFAULT_MODEL, FALLBACK_MODEL_1, FALLBACK_MODEL_2):
-            candidates = [
-                (DEFAULT_MODEL, DEFAULT_THINKING_LEVEL),
-                (FALLBACK_MODEL_1, FALLBACK_THINKING_LEVEL),
-                (FALLBACK_MODEL_2, FALLBACK_THINKING_LEVEL),
-            ]
+        active: list[tuple[str, str]] = []
+        skipped: list[str] = []
+        now = time.monotonic()
 
-        seen = {model_name}
-        for fb_model, fb_thinking in candidates:
-            if fb_model not in seen and len(plan) < 3:
-                seen.add(fb_model)
-                plan.append((fb_model, fb_thinking, fallback_timeout, True))
+        if self._use_cooldowns and allow_model_fallback:
+            for m, t in full_chain:
+                reason = _get_cooldown_reason(self._key_fp, m, now=now)
+                if reason is not None:
+                    skipped.append(f"{m}({reason})")
+                else:
+                    active.append((m, t))
+        else:
+            active = list(full_chain)
 
-        return plan
+        # Safety net: if every single model is in cooldown, ignore cooldowns and try Flash-Lite first
+        if not active:
+            skipped.clear()
+            active = sorted(
+                full_chain,
+                key=lambda pair: 0 if pair[0] == FAST_MODEL else 1,
+            )
+
+        timeout_table = MODEL_FIRST_TOKEN_TIMEOUTS if for_stream else MODEL_UNARY_TIMEOUTS
+        plan: list[tuple[str, str, float, bool]] = []
+        for m, t in active:
+            if timeout_override is not None:
+                budget = float(timeout_override)
+            elif self._custom_timeout is not None:
+                budget = min(self._custom_timeout, timeout_table.get(m, DEFAULT_PRIMARY_TIMEOUT_SECONDS))
+            else:
+                budget = timeout_table.get(m, DEFAULT_PRIMARY_TIMEOUT_SECONDS)
+                if has_image:
+                    budget += 3.0
+            plan.append((m, t, budget, m != model_name))
+
+        return plan, skipped
+
+    def _record_failure_cooldown(self, model_name: str, exc: BaseException) -> Optional[str]:
+        if not self._use_cooldowns:
+            return None
+        dur, reason = _cooldown_for_exception(exc)
+        if dur > 0:
+            _mark_model_cooldown(self._key_fp, model_name, dur, reason)
+            return f"{reason} ({int(dur)}s)"
+        return None
 
     async def _call_unary_resilient(
         self,
@@ -330,24 +490,30 @@ class MealAnalyzer:
         has_image: bool = False,
         **kwargs: Any,
     ) -> tuple[Any, str, bool]:
-        """Execute async interactions.create with hard asyncio.wait_for deadlines and cross-model fallback."""
-        primary_timeout = self.timeout_seconds
-        if has_image:
-            primary_timeout = max(primary_timeout, 20.0)
-        if thinking_level != "minimal":
-            primary_timeout = max(primary_timeout, 22.0)
-        fallback_timeout = min(DEFAULT_FALLBACK_TIMEOUT_SECONDS, primary_timeout)
-
-        plan = self._build_attempt_plan(
+        """Execute async interactions.create across the Free Tier waterfall with hard deadlines."""
+        plan, skipped = self._build_attempt_plan(
             model_name,
             thinking_level,
             allow_model_fallback=allow_model_fallback,
-            primary_timeout=primary_timeout,
-            fallback_timeout=fallback_timeout,
+            for_stream=False,
+            has_image=has_image,
         )
+        if skipped:
+            logger.info("[%s] skipping cooled-down tiers: %s", req_tag, ", ".join(skipped))
 
+        cascade_deadline = time.monotonic() + TOTAL_UNARY_CASCADE_BUDGET_SECONDS
         last_exc: Optional[Exception] = None
-        for idx, (m_name, t_level, wall_timeout, is_fb) in enumerate(plan, start=1):
+
+        for idx, (m_name, t_level, tier_timeout, is_fb) in enumerate(plan, start=1):
+            remaining_cascade = cascade_deadline - time.monotonic()
+            # Ensure the 500-RPD fast tier always gets a clean shot even if earlier tiers timed out
+            if remaining_cascade < 6.0 and m_name != FAST_MODEL:
+                has_fast_later = any(p[0] == FAST_MODEL for p in plan[idx:])
+                if has_fast_later:
+                    logger.info("[%s] low cascade budget (%.1fs) — jumping ahead toward %s", req_tag, remaining_cascade, FAST_MODEL)
+                    continue
+            wall_timeout = max(6.0, min(tier_timeout, max(remaining_cascade, 10.0)))
+
             t0 = time.monotonic()
             logger.info(
                 "[%s] attempt %d/%d START (model=%s, thinking=%s, timeout=%.0fs)",
@@ -394,21 +560,23 @@ class MealAnalyzer:
                 last_exc = exc
                 elapsed = time.monotonic() - t0
                 status = _extract_status_code(exc)
+                cd_note = self._record_failure_cooldown(m_name, exc)
                 logger.warning(
-                    "[%s] attempt %d/%d FAILED after %.2fs (model=%s, status=%s, err=%s: %s)",
+                    "[%s] attempt %d/%d FAILED after %.2fs (model=%s, status=%s, cooldown=%s, err=%s: %s)",
                     req_tag,
                     idx,
                     len(plan),
                     elapsed,
                     m_name,
                     status,
+                    cd_note,
                     type(exc).__name__,
                     str(exc)[:220],
                 )
                 if _is_auth_or_permanent_error(exc):
                     raise
                 if idx < len(plan):
-                    await asyncio.sleep(0.15)
+                    await asyncio.sleep(0.1)
 
         assert last_exc is not None
         raise last_exc
@@ -585,11 +753,7 @@ class MealAnalyzer:
         accurate_model_override: Optional[str] = None,
         first_token_timeout: Optional[float] = None,
     ) -> AsyncIterator[dict[str, Any]]:
-        """Yield incremental SSE dicts ({type: 'status'|'delta'|'done'|'error', ...}) natively async.
-
-        Enforces strict wall-clock time-to-first-token per model and falls back seamlessly across
-        independent model buckets before any text has been emitted.
-        """
+        """Yield incremental SSE dicts ({type: 'status'|'delta'|'done'|'error', ...}) natively async."""
         model_name, thinking_level = self.resolve_model_config("accurate", accurate_model_override)
         system_instruction = COACH_SYSTEM_TEMPLATE.format(
             context_json=json.dumps(context_data, ensure_ascii=False)
@@ -604,33 +768,43 @@ class MealAnalyzer:
         else:
             input_payload = prompt_text
 
-        primary_ft = (
-            float(first_token_timeout)
-            if first_token_timeout is not None
-            else (18.0 if (image_bytes is not None or thinking_level != "minimal") else DEFAULT_FIRST_TOKEN_TIMEOUT_SECONDS)
-        )
-        fallback_ft = min(12.0, primary_ft)
-
-        plan = self._build_attempt_plan(
+        plan, skipped = self._build_attempt_plan(
             model_name,
             thinking_level,
             allow_model_fallback=True,
-            primary_timeout=primary_ft,
-            fallback_timeout=fallback_ft,
+            for_stream=True,
+            has_image=image_bytes is not None,
+            timeout_override=first_token_timeout,
         )
 
         req_tag = f"coach-sse#{_short_req_id()}"
+        if skipped:
+            logger.info("[%s] skipping cooled-down tiers: %s", req_tag, ", ".join(skipped))
+
+        cascade_deadline = time.monotonic() + TOTAL_STREAM_FIRST_TOKEN_BUDGET_SECONDS
         last_exc: Optional[Exception] = None
 
-        for idx, (m_name, t_level, ft_budget, is_fb) in enumerate(plan, start=1):
+        for idx, (m_name, t_level, tier_ft, is_fb) in enumerate(plan, start=1):
+            remaining_cascade = cascade_deadline - time.monotonic()
+            if remaining_cascade < 5.0 and m_name != FAST_MODEL:
+                has_fast_later = any(p[0] == FAST_MODEL for p in plan[idx:])
+                if has_fast_later:
+                    logger.info("[%s] low stream cascade budget (%.1fs) — jumping ahead toward %s", req_tag, remaining_cascade, FAST_MODEL)
+                    continue
+            ft_budget = (
+                float(first_token_timeout)
+                if first_token_timeout is not None
+                else max(5.0, min(tier_ft, max(remaining_cascade, 10.0)))
+            )
+
             t0 = time.monotonic()
             emitted_any = False
             friendly = MODEL_FRIENDLY_NAMES.get(m_name, m_name)
 
-            if is_fb:
+            if idx > 1:
                 yield {
                     "type": "status",
-                    "text": f"⚡ Přepínám na záložní model ({friendly})…",
+                    "text": f"⚡ Přepínám na {friendly}…",
                 }
             else:
                 yield {
@@ -639,7 +813,7 @@ class MealAnalyzer:
                 }
 
             logger.info(
-                "[%s] attempt %d/%d START (model=%s, thinking=%s, history=%d, img_bytes=%d, ft_budget=%.0fs)",
+                "[%s] attempt %d/%d START (model=%s, thinking=%s, history=%d, img_bytes=%d, ft_budget=%.1fs)",
                 req_tag,
                 idx,
                 len(plan),
@@ -757,6 +931,7 @@ class MealAnalyzer:
                         "type": "done",
                         "interaction_id": "stateless",
                         "model": m_name,
+                        "model_label": friendly,
                         "model_fallback": is_fb,
                     }
                     return
@@ -774,8 +949,9 @@ class MealAnalyzer:
                 last_exc = exc
                 elapsed = time.monotonic() - t0
                 status = _extract_status_code(exc)
+                cd_note = self._record_failure_cooldown(m_name, exc)
                 logger.warning(
-                    "[%s] attempt %d/%d FAILED after %.2fs (model=%s, emitted=%s, status=%s, err=%s: %s)",
+                    "[%s] attempt %d/%d FAILED after %.2fs (model=%s, emitted=%s, status=%s, cooldown=%s, err=%s: %s)",
                     req_tag,
                     idx,
                     len(plan),
@@ -783,18 +959,18 @@ class MealAnalyzer:
                     m_name,
                     emitted_any,
                     status,
+                    cd_note,
                     type(exc).__name__,
                     str(exc)[:220],
                 )
                 if emitted_any:
-                    # Partial response was already shown to the user; report cleanly rather than duplicating.
                     yield {"type": "error", "detail": format_user_error(exc)}
                     return
                 if _is_auth_or_permanent_error(exc):
                     yield {"type": "error", "detail": format_user_error(exc)}
                     return
                 if idx < len(plan):
-                    await asyncio.sleep(0.15)
+                    await asyncio.sleep(0.1)
 
         assert last_exc is not None
         yield {"type": "error", "detail": format_user_error(last_exc)}

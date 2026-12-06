@@ -10,6 +10,14 @@
     { key: "evening_snack", label: "Večerní svačina" },
   ];
 
+  const MODEL_NAMES = {
+    "gemini-4-hydrogen": "Gemini 4 Hydrogen",
+    "gemini-3.8-flash": "Gemini 3.8 Flash",
+    "gemini-3.6-flash": "Gemini 3.6 Flash",
+    "gemini-3.5-flash-lite": "Gemini 3.5 Flash-Lite",
+    "gemini-3.1-flash-lite": "Gemini 3.1 Flash-Lite",
+  };
+
   const SLOT_LABELS = Object.fromEntries(MEAL_SLOTS.map((s) => [s.key, s.label]));
   const RING_CIRCUMFERENCE = 2 * Math.PI * 50; // r=50
 
@@ -161,7 +169,7 @@
     }
     el("missingKeyBanner")?.classList.toggle("hidden", Boolean(currentUser.has_api_key));
     if (el("accurateModelSelect")) {
-      el("accurateModelSelect").value = currentUser.accurate_model || "gemini-3.6-flash";
+      el("accurateModelSelect").value = currentUser.accurate_model || "gemini-4-hydrogen";
     }
     if (el("waterGoalInput")) {
       el("waterGoalInput").value = currentUser.water_goal_ml || 2500;
@@ -657,12 +665,8 @@
           "Sestavuji přehlednou tabulku…",
         ];
 
-    const MODEL_LABELS = {
-      "gemini-3.6-flash": "Gemini 3.6 Flash 🎯",
-      "gemini-3.8-flash": "Gemini 3.8 Flash 🎯",
-      "gemini-4-hydrogen": "Gemini 4 Hydrogen 🎯",
-    };
-    const accurateLabel = MODEL_LABELS[currentUser?.accurate_model] || "Gemini 3.6 Flash 🎯";
+    const accurateId = currentUser?.accurate_model || "gemini-4-hydrogen";
+    const accurateLabel = `${MODEL_NAMES[accurateId] || "Gemini 4 Hydrogen"} 🎯`;
     const modelText = selectedMode === "fast" ? "Gemini 3.5 Flash-Lite ⚡" : accurateLabel;
     if (modelEl) modelEl.textContent = modelText;
 
@@ -729,7 +733,8 @@
 
       const res = await api("/api/analyze", { method: "POST", body: formData });
       if (res.model_fallback) {
-        showToast("Hlavní model byl přetížený — použito rychlé záložní vyhodnocení");
+        const fbName = MODEL_NAMES[res.model] || res.model;
+        showToast(`Vyhodnotil další stupeň kaskády: ${fbName} ⚡`);
       }
       openReviewPanel({
         meal_name: res.analysis.meal_name,
@@ -2079,6 +2084,7 @@
       const decoder = new TextDecoder("utf-8");
       let buffer = "";
       let fullReply = "";
+      let usedModelLabel = "";
       let usedFallback = false;
 
       const handleSseBlock = (block) => {
@@ -2105,6 +2111,7 @@
           typingDiv.scrollIntoView({ behavior: "auto", block: "end" });
         } else if (evt.type === "done") {
           if (evt.model_fallback) usedFallback = true;
+          usedModelLabel = evt.model_label || MODEL_NAMES[evt.model] || evt.model || "";
         } else if (evt.type === "error") {
           throw new Error(evt.detail || "Chyba streamování odpovědi.");
         }
@@ -2128,8 +2135,11 @@
       if (!fullReply.trim()) {
         throw new Error("AI Kouč vrátil prázdnou odpověď.");
       }
-      if (usedFallback) {
-        showToast("Hlavní model byl vytížený — odpověděl rychlý záložní model ⚡");
+      if (usedModelLabel) {
+        const meta = document.createElement("div");
+        meta.className = "coach-msg-meta";
+        meta.textContent = usedFallback ? `⚡ ${usedModelLabel} (kaskáda)` : `✦ ${usedModelLabel}`;
+        typingDiv.appendChild(meta);
       }
       coachHistory.push({ role: "user", text: text || "Přiložená fotka" });
       coachHistory.push({ role: "assistant", text: fullReply });

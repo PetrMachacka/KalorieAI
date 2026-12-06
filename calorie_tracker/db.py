@@ -123,7 +123,7 @@ class CalorieDB:
                 "users",
                 {
                     "use_priority": "INTEGER NOT NULL DEFAULT 0",
-                    "accurate_model": "TEXT NOT NULL DEFAULT 'gemini-3.6-flash'",
+                    "accurate_model": "TEXT NOT NULL DEFAULT 'gemini-4-hydrogen'",
                     "water_goal_ml": f"INTEGER NOT NULL DEFAULT {DEFAULT_WATER_GOAL_ML}",
                     "supplements_json": f"TEXT NOT NULL DEFAULT '{json.dumps(DEFAULT_SUPPLEMENTS, ensure_ascii=False)}'",
                     "tdee_profile_json": "TEXT",
@@ -262,7 +262,7 @@ class CalorieDB:
             "password_hash": row["password_hash"],
             "gemini_api_key_enc": row["gemini_api_key_enc"],
             "use_priority": bool(row["use_priority"]),
-            "accurate_model": row["accurate_model"] or "gemini-3.6-flash",
+            "accurate_model": row["accurate_model"] or "gemini-4-hydrogen",
             "water_goal_ml": int(row["water_goal_ml"] or DEFAULT_WATER_GOAL_ML),
             "supplements": supplements,
             "tdee_profile": tdee_profile,

@@ -14,7 +14,7 @@
   <link rel="manifest" href="/static/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=34" />
+  <link rel="stylesheet" href="/static/styles.css?v=35" />
 </head>
 <body>
   <div class="app-shell">
@@ -660,16 +660,16 @@
               </div>
             </div>
 
-            <div class="settings-subblock" data-search="model gemini flash hydrogen presny rychly">
+            <div class="settings-subblock" data-search="model gemini flash hydrogen presny rychly kaskada free tier">
               <div class="setting-inline-row">
                 <div>
-                  <h3>Model pro režim „Přesný“</h3>
-                  <p class="muted small">Gemini 3.6 Flash je nejrychlejší přesný model bez dlouhého přemýšlení.</p>
+                  <h3>Model &amp; Free Tier kaskáda</h3>
+                  <p class="muted small">Automaticky využívá denní Free Tier kvóty po úrovních (20× Hydrogen → 20× 3.8 → 20× 3.6 → 500× 3.5 Lite).</p>
                 </div>
-                <select id="accurateModelSelect" style="width: auto; min-width: 185px;">
-                  <option value="gemini-3.6-flash">Gemini 3.6 Flash (doporučeno)</option>
-                  <option value="gemini-3.8-flash">Gemini 3.8 Flash</option>
-                  <option value="gemini-4-hydrogen">Gemini 4 Hydrogen</option>
+                <select id="accurateModelSelect" style="width: auto; min-width: 210px;">
+                  <option value="gemini-4-hydrogen">Hydrogen → 3.8 → 3.6 → Lite (doporučeno)</option>
+                  <option value="gemini-3.8-flash">Od 3.8 Flash (→ 3.6 → Lite)</option>
+                  <option value="gemini-3.6-flash">Od 3.6 Flash (→ 3.8 → Lite)</option>
                 </select>
               </div>
             </div>
@@ -830,6 +830,6 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js?v=34"></script>
+  <script src="/static/app.js?v=35"></script>
 </body>
 </html>
