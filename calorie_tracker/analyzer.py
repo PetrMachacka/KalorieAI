@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Optional
 
+import httpx2
 from google import genai
 
 from .prompts import SYSTEM_INSTRUCTION
@@ -132,10 +133,33 @@ class MealAnalyzer:
         }
 
     def _new_client(self) -> genai.Client:
-        return genai.Client(api_key=self._api_key) if self._api_key else genai.Client()
+        # Force IPv4 (local_address="0.0.0.0"), HTTP/1.1 (http2=False), and explicit socket timeouts.
+        # Default google-genai SyncHttpx2Client uses Timeout(None) and IPv6/HTTP2 which can hang on Railway.
+        read_s = max(10.0, self.timeout_seconds)
+        transport = httpx2.HTTPTransport(local_address="0.0.0.0")
+        http_client = httpx2.Client(
+            http2=False,
+            transport=transport,
+            timeout=httpx2.Timeout(connect=5.0, read=read_s, write=10.0, pool=5.0),
+        )
+        http_options = {
+            "httpx_client": http_client,
+            "timeout": int(read_s * 1000),
+        }
+        return (
+            genai.Client(api_key=self._api_key, http_options=http_options)
+            if self._api_key
+            else genai.Client(http_options=http_options)
+        )
 
     def _reset_client(self) -> None:
-        """Drop potentially stale keep-alive sockets after a timeout/network error."""
+        """Close old httpx2 client cleanly and create a fresh one."""
+        old = getattr(self, "client", None)
+        if old is not None:
+            try:
+                old._api_client._httpx_client.close()
+            except Exception:
+                pass
         self.client = self._new_client()
 
     def resolve_model_config(
