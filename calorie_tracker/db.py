@@ -128,6 +128,8 @@ class CalorieDB:
                     "supplements_json": f"TEXT NOT NULL DEFAULT '{json.dumps(DEFAULT_SUPPLEMENTS, ensure_ascii=False)}'",
                     "tdee_profile_json": "TEXT",
                     "recovery_key_hash": "TEXT",
+                    "temp_reset_hash": "TEXT",
+                    "temp_reset_expires_at": "TEXT",
                 },
             )
             self._ensure_columns(
@@ -262,6 +264,8 @@ class CalorieDB:
             "username": row["username"],
             "password_hash": row["password_hash"],
             "recovery_key_hash": row["recovery_key_hash"] if "recovery_key_hash" in row.keys() else None,
+            "temp_reset_hash": row["temp_reset_hash"] if "temp_reset_hash" in row.keys() else None,
+            "temp_reset_expires_at": row["temp_reset_expires_at"] if "temp_reset_expires_at" in row.keys() else None,
             "gemini_api_key_enc": row["gemini_api_key_enc"],
             "use_priority": bool(row["use_priority"]),
             "accurate_model": row["accurate_model"] or "gemini-4-hydrogen",
@@ -328,7 +332,7 @@ class CalorieDB:
     def set_user_password(self, user_id: int, password_hash: str) -> Optional[dict[str, Any]]:
         with self._connect() as conn:
             conn.execute(
-                "UPDATE users SET password_hash = ? WHERE id = ?",
+                "UPDATE users SET password_hash = ?, temp_reset_hash = NULL, temp_reset_expires_at = NULL WHERE id = ?",
                 (password_hash, user_id),
             )
             row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
@@ -343,16 +347,35 @@ class CalorieDB:
             row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
             return self._row_to_user_dict(row) if row else None
 
+    def set_user_temp_reset_code(
+        self,
+        user_id: int,
+        temp_reset_hash: str,
+        expires_at_iso: str,
+    ) -> Optional[dict[str, Any]]:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE users SET temp_reset_hash = ?, temp_reset_expires_at = ? WHERE id = ?",
+                (temp_reset_hash, expires_at_iso, user_id),
+            )
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+            return self._row_to_user_dict(row) if row else None
+
     def reset_password_with_recovery_key(
         self,
         user_id: int,
         new_password_hash: str,
         new_recovery_key_hash: str,
     ) -> Optional[dict[str, Any]]:
-        """Atomically update password hash and rotate the one-time recovery key hash."""
+        """Atomically update password hash, rotate the recovery key hash, and invalidate any temp reset code."""
         with self._connect() as conn:
             conn.execute(
-                "UPDATE users SET password_hash = ?, recovery_key_hash = ? WHERE id = ?",
+                """
+                UPDATE users
+                SET password_hash = ?, recovery_key_hash = ?,
+                    temp_reset_hash = NULL, temp_reset_expires_at = NULL
+                WHERE id = ?
+                """,
                 (new_password_hash, new_recovery_key_hash, user_id),
             )
             row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()

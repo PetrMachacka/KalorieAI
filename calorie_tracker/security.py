@@ -96,6 +96,38 @@ def verify_recovery_key(raw_input: str, stored_hash: Optional[str]) -> bool:
     return verify_password(normalized, stored_hash)
 
 
+# --- Short-lived Admin Temp Reset Code (40-bit entropy, 15 min TTL, single-use) ---
+
+
+def generate_temp_reset_code() -> str:
+    """Generate a short-lived admin reset code like TMP-XXXX-XXXX."""
+    groups = ["".join(secrets.choice(_RECOVERY_ALPHABET) for _ in range(4)) for _ in range(2)]
+    return f"TMP-{'-'.join(groups)}"
+
+
+def normalize_temp_reset_code(raw: str) -> str:
+    """Normalize whitespace, dashes, and case for TMP-XXXX-XXXX codes."""
+    cleaned = "".join(ch for ch in (raw or "").upper() if ch.isalnum())
+    if cleaned.startswith("TMP") and len(cleaned) == 11:
+        return f"TMP-{cleaned[3:7]}-{cleaned[7:11]}"
+    if len(cleaned) == 8:
+        return f"TMP-{cleaned[0:4]}-{cleaned[4:8]}"
+    return cleaned
+
+
+def hash_temp_reset_code(code: str) -> str:
+    return hash_password(normalize_temp_reset_code(code))
+
+
+def verify_temp_reset_code(raw_input: str, stored_hash: Optional[str]) -> bool:
+    if not raw_input or not stored_hash:
+        return False
+    normalized = normalize_temp_reset_code(raw_input)
+    if len(normalized) < 11:
+        return False
+    return verify_password(normalized, stored_hash)
+
+
 # --- API key encryption ---
 
 

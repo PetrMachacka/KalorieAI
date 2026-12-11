@@ -189,7 +189,7 @@
     resetPasswordVisibility();
     el("authSubmitBtn").textContent = isReg ? "Vytvořit účet" : "Přihlásit se";
     el("authSubtitle").textContent = isReset
-      ? "Zadej uživatelské jméno, jednorázový obnovovací kód (Recovery Key) a nové heslo."
+      ? "Zadej uživatelské jméno, obnovovací kód (KAI-...) nebo dočasný kód (TMP-...) a nové heslo."
       : isReg
         ? "Vytvoř si účet. Tvůj deník i Gemini API klíč budou oddělené od ostatních."
         : "Přihlas se do svého kalorického deníku.";
@@ -369,7 +369,9 @@
         openRecoveryKeyModal(
           res.recovery_key,
           "Nový obnovovací kód",
-          "Původní obnovovací kód byl použit a zneplatněn. Ulož si prosím tento nový kód pro případné budoucí obnovení hesla."
+          res.used_temp_code
+            ? "Jednorázový resetovací kód byl použit a zneplatněn. Ulož si prosím tento nový trvalý obnovovací kód pro budoucí použití."
+            : "Původní obnovovací kód byl použit a zneplatněn. Ulož si prosím tento nový kód pro případné budoucí obnovení hesla."
         );
       }
       await loadDay();
@@ -1729,20 +1731,41 @@
     el("manualBarcodeInput")?.focus();
   }
 
-  // --- Voice Input (Web Speech API, Czech) ---
+  // --- Voice Input (Web Speech API, Czech — shared by Diary & AI Coach) ---
 
   let speechRecognition = null;
-  let isRecordingVoice = false;
+  let activeVoiceTarget = null; // null | 'diary' | 'coach'
   let voiceBaseText = "";
 
-  function setVoiceButtonState(recording) {
-    isRecordingVoice = recording;
-    const btn = el("voiceInputBtn");
-    if (!btn) return;
-    btn.classList.toggle("btn-recording", recording);
-    btn.innerHTML = recording
-      ? `<svg class="ico" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg> Poslouchám`
-      : `<svg class="ico" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6"/></svg> Hlas`;
+  const MIC_ICON_SVG = `<svg class="ico" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6"/></svg>`;
+  const STOP_ICON_SVG = `<svg class="ico" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>`;
+
+  function resizeCoachTextarea() {
+    const ta = el("coachInput");
+    if (!ta) return;
+    const minH = window.innerWidth <= 560 ? 38 : 42;
+    ta.style.height = `${minH}px`;
+    const nextH = Math.min(ta.scrollHeight, 120);
+    ta.style.height = `${Math.max(minH, nextH)}px`;
+    ta.style.overflowY = ta.scrollHeight > 120 ? "auto" : "hidden";
+  }
+
+  function setVoiceButtonState(target, recording) {
+    activeVoiceTarget = recording ? target : null;
+    const diaryBtn = el("voiceInputBtn");
+    if (diaryBtn) {
+      const onDiary = recording && target === "diary";
+      diaryBtn.classList.toggle("btn-recording", onDiary);
+      diaryBtn.innerHTML = onDiary ? `${STOP_ICON_SVG} Poslouchám` : `${MIC_ICON_SVG} Hlas`;
+    }
+    const coachBtn = el("coachVoiceBtn");
+    if (coachBtn) {
+      const onCoach = recording && target === "coach";
+      coachBtn.classList.toggle("btn-recording", onCoach);
+      coachBtn.innerHTML = onCoach ? STOP_ICON_SVG : MIC_ICON_SVG;
+      coachBtn.title = onCoach ? "Zastavit diktování" : "Diktovat hlasem (čeština)";
+      coachBtn.setAttribute("aria-label", coachBtn.title);
+    }
   }
 
   function stopVoiceInput() {
@@ -1754,13 +1777,17 @@
       }
       speechRecognition = null;
     }
-    setVoiceButtonState(false);
+    setVoiceButtonState(null, false);
   }
 
-  function toggleVoiceInput() {
-    if (isRecordingVoice) {
+  function toggleVoiceInput(target = "diary") {
+    const chosen = target === "coach" ? "coach" : "diary";
+    if (activeVoiceTarget === chosen) {
       stopVoiceInput();
       return;
+    }
+    if (activeVoiceTarget) {
+      stopVoiceInput();
     }
 
     const SpeechRecognitionCtor = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -1769,7 +1796,8 @@
       return;
     }
 
-    const textarea = el("mealTextInput");
+    const textarea = chosen === "coach" ? el("coachInput") : el("mealTextInput");
+    if (!textarea) return;
     voiceBaseText = textarea.value.trim();
 
     const recognition = new SpeechRecognitionCtor();
@@ -1779,7 +1807,7 @@
     recognition.maxAlternatives = 1;
 
     recognition.onstart = () => {
-      setVoiceButtonState(true);
+      setVoiceButtonState(chosen, true);
     };
 
     recognition.onresult = (event) => {
@@ -1791,6 +1819,7 @@
       textarea.value = voiceBaseText
         ? `${voiceBaseText} ${cleanTranscript}`.trim()
         : cleanTranscript;
+      if (chosen === "coach") resizeCoachTextarea();
     };
 
     recognition.onerror = (event) => {
@@ -1804,7 +1833,7 @@
 
     recognition.onend = () => {
       speechRecognition = null;
-      setVoiceButtonState(false);
+      setVoiceButtonState(null, false);
       textarea.focus();
     };
 
@@ -1891,6 +1920,8 @@
   function closePhotoMenu() {
     el("photoPickerMenu")?.classList.add("hidden");
     el("photoPickerBtn")?.setAttribute("aria-expanded", "false");
+    el("coachPhotoPickerMenu")?.classList.add("hidden");
+    el("coachPhotoPickerBtn")?.setAttribute("aria-expanded", "false");
   }
 
   // --- Meal List Actions ---
@@ -2583,6 +2614,119 @@
     return html || `<p>${formatInline(safe)}</p>`;
   }
 
+  const VALID_MEAL_TYPES = new Set(MEAL_SLOTS.map((s) => s.key));
+
+  function normalizeCoachSuggestedMeal(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const rawItems = Array.isArray(raw.items) ? raw.items : [];
+    const items = rawItems
+      .map((it) => {
+        if (!it || typeof it !== "object") return null;
+        const name = String(it.name || "").trim();
+        if (!name) return null;
+        return {
+          name,
+          estimated_grams: Math.max(0, Number(it.estimated_grams) || 100),
+          kcal: Math.max(0, Number(it.kcal) || 0),
+          protein_g: Math.max(0, Number(it.protein_g) || 0),
+          carbs_g: Math.max(0, Number(it.carbs_g) || 0),
+          sugar_g: Math.max(0, Number(it.sugar_g) || 0),
+          fat_g: Math.max(0, Number(it.fat_g) || 0),
+          saturated_fat_g: Math.max(0, Number(it.saturated_fat_g) || 0),
+          fiber_g: Math.max(0, Number(it.fiber_g) || 0),
+          salt_g: Math.max(0, Number(it.salt_g) || 0),
+          confidence: "medium",
+        };
+      })
+      .filter(Boolean);
+    if (!items.length) return null;
+    const mealName = String(raw.meal_name || items[0].name || "").trim();
+    if (!mealName) return null;
+    const mealType = VALID_MEAL_TYPES.has(raw.meal_type) ? raw.meal_type : suggestMealSlotByTime();
+    return { meal_name: mealName, meal_type: mealType, items };
+  }
+
+  function parseCoachReply(rawText, isStreaming = false) {
+    const source = String(rawText || "");
+    const meals = [];
+    let pendingBlock = false;
+    let displayText = source;
+
+    const completeRe = /```[ \t]*meal-log[^\n]*\r?\n([\s\S]*?)```/gi;
+    displayText = displayText.replace(completeRe, (_, jsonBody) => {
+      try {
+        const parsed = JSON.parse(jsonBody.trim());
+        const arr = Array.isArray(parsed) ? parsed : [parsed];
+        for (const item of arr) {
+          const norm = normalizeCoachSuggestedMeal(item);
+          if (norm && meals.length < 4) meals.push(norm);
+        }
+      } catch {
+        // ignore malformed JSON block cleanly
+      }
+      return "";
+    });
+
+    const openIdx = displayText.search(/```[ \t]*meal-log\b/i);
+    if (openIdx !== -1) {
+      displayText = displayText.slice(0, openIdx);
+      pendingBlock = true;
+    } else if (isStreaming) {
+      const partialFence = displayText.search(
+        /\n?`{1,3}[ \t]*(?:m(?:e(?:a(?:l(?:-(?:l(?:o(?:g)?)?)?)?)?)?)?)?[ \t]*$/i
+      );
+      if (partialFence !== -1) {
+        displayText = displayText.slice(0, partialFence);
+      }
+    }
+
+    return { displayText: displayText.trim(), meals, pendingBlock };
+  }
+
+  function openCoachMealInDiary(meal) {
+    if (!meal || !Array.isArray(meal.items) || !meal.items.length) return;
+    switchTab("diary");
+    openReviewPanel({
+      meal_name: meal.meal_name,
+      meal_type: VALID_MEAL_TYPES.has(meal.meal_type) ? meal.meal_type : suggestMealSlotByTime(),
+      logged_date: currentDate,
+      items: meal.items,
+      assumptions: ["Navrženo AI Koučem — před uložením můžeš upravit gramáže nebo chod."],
+      clarification_question: null,
+      interaction_id: null,
+      editingMealId: null,
+      customHeading: "Návrh od AI Kouče — zkontroluj a ulož",
+    });
+  }
+
+  function appendCoachSuggestedMeals(containerEl, meals) {
+    if (!containerEl || !Array.isArray(meals) || !meals.length) return;
+    const wrap = document.createElement("div");
+    wrap.className = "coach-suggested-meals";
+    const lbl = document.createElement("div");
+    lbl.className = "coach-suggested-label";
+    lbl.textContent = "Zapsat návrh do deníku";
+    wrap.appendChild(lbl);
+
+    for (const meal of meals) {
+      const kcal = Math.round(meal.items.reduce((s, it) => s + (Number(it.kcal) || 0), 0));
+      const prot = Math.round(meal.items.reduce((s, it) => s + (Number(it.protein_g) || 0), 0));
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "coach-log-btn";
+      btn.innerHTML = `
+        <span class="coach-log-btn-left">
+          <span class="coach-log-btn-plus">+ Zapsat</span>
+          <span class="coach-log-btn-name">${escapeHtml(meal.meal_name)}</span>
+        </span>
+        <span class="coach-log-btn-meta">${kcal} kcal · ${prot} g B</span>
+      `;
+      btn.addEventListener("click", () => openCoachMealInDiary(meal));
+      wrap.appendChild(btn);
+    }
+    containerEl.appendChild(wrap);
+  }
+
   function coachStorageKey() {
     return currentUser?.id ? `kalorie_coach_history_${currentUser.id}` : null;
   }
@@ -2614,12 +2758,21 @@
           .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.text === "string")
           .slice(-12);
         for (const turn of coachHistory) {
-          const div = appendCoachMessage(turn.role, turn.text, null, false);
-          if (turn.role === "assistant" && turn.modelLabel) {
-            const meta = document.createElement("div");
-            meta.className = "coach-msg-meta";
-            meta.textContent = turn.usedFallback ? `⚡ ${turn.modelLabel} (kaskáda)` : `✦ ${turn.modelLabel}`;
-            div.appendChild(meta);
+          const parsedTurn = turn.role === "assistant" ? parseCoachReply(turn.text, false) : null;
+          const visibleText = parsedTurn ? parsedTurn.displayText : turn.text;
+          const div = appendCoachMessage(turn.role, visibleText, null, false);
+          if (turn.role === "assistant") {
+            const meals =
+              Array.isArray(turn.suggestedMeals) && turn.suggestedMeals.length
+                ? turn.suggestedMeals
+                : parsedTurn?.meals || [];
+            if (meals.length) appendCoachSuggestedMeals(div, meals);
+            if (turn.modelLabel) {
+              const meta = document.createElement("div");
+              meta.className = "coach-msg-meta";
+              meta.textContent = turn.usedFallback ? `⚡ ${turn.modelLabel} (kaskáda)` : `✦ ${turn.modelLabel}`;
+              div.appendChild(meta);
+            }
           }
         }
         return;
@@ -2650,6 +2803,7 @@
   function clearCoachImage() {
     coachImageFile = null;
     if (el("coachImageInput")) el("coachImageInput").value = "";
+    if (el("coachCameraInput")) el("coachCameraInput").value = "";
     if (el("coachImagePreview")) el("coachImagePreview").src = "";
     el("coachImagePreviewWrap")?.classList.add("hidden");
   }
@@ -2672,6 +2826,7 @@
 
   async function sendCoachMessage(overrideText = null) {
     if (coachBusy) return;
+    if (activeVoiceTarget === "coach") stopVoiceInput();
     const input = el("coachInput");
     const text = (overrideText !== null ? overrideText : input.value).trim();
     if (!text && !coachImageFile) return;
@@ -2681,8 +2836,7 @@
 
     if (overrideText === null) {
       input.value = "";
-      input.style.height = "42px";
-      input.style.overflowY = "hidden";
+      resizeCoachTextarea();
     }
     clearCoachImage();
 
@@ -2704,7 +2858,10 @@
       if (text) fd.append("message", text);
       fd.append("target_date", currentDate);
       if (coachHistory.length > 0) {
-        fd.append("history_json", JSON.stringify(coachHistory.slice(-8)));
+        fd.append(
+          "history_json",
+          JSON.stringify(coachHistory.slice(-8).map((m) => ({ role: m.role, text: m.text })))
+        );
       }
       if (imgFile) {
         const compressed = await compressImageFile(imgFile, 1024, 0.8);
@@ -2748,7 +2905,10 @@
           typingDiv.innerHTML = `<span class="coach-typing">${escapeHtml(evt.text)}</span>`;
         } else if (evt.type === "delta" && evt.text) {
           fullReply += evt.text;
-          typingDiv.innerHTML = renderSimpleMarkdown(fullReply);
+          const live = parseCoachReply(fullReply, true);
+          typingDiv.innerHTML =
+            renderSimpleMarkdown(live.displayText || "") +
+            (live.pendingBlock ? `<div class="coach-msg-meta">⏳ Připravuji návrhy k zapsání…</div>` : "");
           typingDiv.scrollIntoView({ behavior: "auto", block: "end" });
         } else if (evt.type === "done") {
           if (evt.model_fallback) usedFallback = true;
@@ -2773,8 +2933,13 @@
         handleSseBlock(buffer);
       }
 
-      if (!fullReply.trim()) {
+      const finalParsed = parseCoachReply(fullReply, false);
+      if (!finalParsed.displayText && !finalParsed.meals.length) {
         throw new Error("AI Kouč vrátil prázdnou odpověď.");
+      }
+      typingDiv.innerHTML = renderSimpleMarkdown(finalParsed.displayText || "Tady jsou návrhy k zapsání:");
+      if (finalParsed.meals.length) {
+        appendCoachSuggestedMeals(typingDiv, finalParsed.meals);
       }
       if (usedModelLabel) {
         const meta = document.createElement("div");
@@ -2782,10 +2947,12 @@
         meta.textContent = usedFallback ? `⚡ ${usedModelLabel} (kaskáda)` : `✦ ${usedModelLabel}`;
         typingDiv.appendChild(meta);
       }
+      typingDiv.scrollIntoView({ behavior: "smooth", block: "end" });
       coachHistory.push({ role: "user", text: text || "Přiložená fotka" });
       coachHistory.push({
         role: "assistant",
-        text: fullReply,
+        text: finalParsed.displayText || "Tady jsou návrhy k zapsání:",
+        suggestedMeals: finalParsed.meals,
         modelLabel: usedModelLabel || "",
         usedFallback,
       });
@@ -2840,7 +3007,7 @@
   el("mealTextInput").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
-      if (isRecordingVoice) stopVoiceInput();
+      if (activeVoiceTarget === "diary") stopVoiceInput();
       if (!el("analyzeBtn").disabled) {
         el("analyzeForm").requestSubmit();
       }
@@ -2872,7 +3039,8 @@
   el("closeBarcodeBtn")?.addEventListener("click", closeBarcodeModal);
   el("fallbackLabelInput")?.addEventListener("change", handleFallbackLabelUpload);
   el("fallbackLabelGalleryInput")?.addEventListener("change", handleFallbackLabelUpload);
-  el("voiceInputBtn")?.addEventListener("click", toggleVoiceInput);
+  el("voiceInputBtn")?.addEventListener("click", () => toggleVoiceInput("diary"));
+  el("coachVoiceBtn")?.addEventListener("click", () => toggleVoiceInput("coach"));
   document.querySelectorAll("[data-day-mode]").forEach((btn) => {
     btn.addEventListener("click", () => setDayMode(btn.dataset.dayMode));
   });
@@ -2955,20 +3123,37 @@
     e.preventDefault();
     sendCoachMessage();
   });
-  el("coachInput")?.addEventListener("input", (e) => {
-    const ta = e.target;
-    ta.style.height = "42px";
-    const nextH = Math.min(ta.scrollHeight, 120);
-    ta.style.height = `${Math.max(42, nextH)}px`;
-    ta.style.overflowY = ta.scrollHeight > 120 ? "auto" : "hidden";
-  });
+  el("coachInput")?.addEventListener("input", resizeCoachTextarea);
   el("coachInput")?.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       sendCoachMessage();
     }
   });
+  el("coachPhotoPickerBtn")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const menu = el("coachPhotoPickerMenu");
+    if (!menu) return;
+    const isOpening = menu.classList.contains("hidden");
+    closePhotoMenu();
+    if (isOpening) {
+      menu.classList.remove("hidden");
+      el("coachPhotoPickerBtn")?.setAttribute("aria-expanded", "true");
+    }
+  });
+  el("coachPickCameraBtn")?.addEventListener("click", () => {
+    closePhotoMenu();
+    el("coachCameraInput")?.click();
+  });
+  el("coachPickGalleryBtn")?.addEventListener("click", () => {
+    closePhotoMenu();
+    el("coachImageInput")?.click();
+  });
   el("coachImageInput")?.addEventListener("change", (e) => {
+    const file = e.target.files?.[0];
+    if (file) setCoachImageFile(file);
+  });
+  el("coachCameraInput")?.addEventListener("change", (e) => {
     const file = e.target.files?.[0];
     if (file) setCoachImageFile(file);
   });

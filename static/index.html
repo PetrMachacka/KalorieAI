@@ -14,7 +14,7 @@
   <link rel="manifest" href="/static/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=40" />
+  <link rel="stylesheet" href="/static/styles.css?v=41" />
 </head>
 <body>
   <div class="app-shell">
@@ -438,10 +438,38 @@
             <button type="button" class="remove-img-btn" id="removeCoachImageBtn" title="Odebrat fotku">✕</button>
           </div>
           <div class="coach-input-row">
-            <label class="icon-btn coach-photo-btn" title="Přiložit fotku (např. lednice nebo jídelní lístek)">
-              <svg class="ico" viewBox="0 0 24 24"><path d="M4 7h3l2-2h6l2 2h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13" r="3.5"/></svg>
+            <div class="photo-picker-wrap coach-photo-picker-wrap">
+              <button
+                type="button"
+                class="icon-btn coach-photo-btn"
+                id="coachPhotoPickerBtn"
+                aria-expanded="false"
+                title="Přiložit fotku (foťák nebo galerie)"
+              >
+                <svg class="ico" viewBox="0 0 24 24"><path d="M4 7h3l2-2h6l2 2h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13" r="3.5"/></svg>
+              </button>
+              <div id="coachPhotoPickerMenu" class="photo-picker-menu hidden" role="menu">
+                <button type="button" class="photo-menu-item" id="coachPickCameraBtn" role="menuitem">
+                  <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M4 7h3l2-2h6l2 2h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13" r="3.5"/></svg>
+                  Vyfotit foťákem
+                </button>
+                <button type="button" class="photo-menu-item" id="coachPickGalleryBtn" role="menuitem">
+                  <svg class="ico ico-sm" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="m21 15-5-5-8 8"/></svg>
+                  Vybrat z galerie
+                </button>
+              </div>
+              <input type="file" id="coachCameraInput" accept="image/*" capture="environment" hidden />
               <input type="file" id="coachImageInput" accept="image/*" hidden />
-            </label>
+            </div>
+            <button
+              type="button"
+              class="icon-btn coach-photo-btn"
+              id="coachVoiceBtn"
+              title="Diktovat hlasem (čeština)"
+              aria-label="Diktovat hlasem"
+            >
+              <svg class="ico" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6"/></svg>
+            </button>
             <textarea
               id="coachInput"
               rows="1"
@@ -919,7 +947,7 @@
 
       <form id="resetPasswordForm" class="analyze-form hidden">
         <input type="text" id="resetUsernameInput" placeholder="Uživatelské jméno" autocomplete="username" required />
-        <input type="text" id="resetRecoveryKeyInput" placeholder="Obnovovací kód (KAI-XXXX-XXXX-XXXX)" autocomplete="off" autocapitalize="characters" spellcheck="false" required />
+        <input type="text" id="resetRecoveryKeyInput" placeholder="Obnovovací kód (KAI-... nebo dočasný TMP-...)" autocomplete="off" autocapitalize="characters" spellcheck="false" required />
         <div class="password-field">
           <input type="password" id="resetNewPasswordInput" placeholder="Nové heslo (min. 6 znaků)" autocomplete="new-password" required />
           <button type="button" class="password-toggle-btn" data-toggle-password="resetNewPasswordInput" aria-label="Zobrazit heslo" aria-pressed="false" title="Zobrazit heslo">
@@ -993,6 +1021,6 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js?v=40"></script>
+  <script src="/static/app.js?v=41"></script>
 </body>
 </html>

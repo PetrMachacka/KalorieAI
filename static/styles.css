@@ -2224,6 +2224,79 @@ select:focus {
   gap: 5px;
 }
 
+.coach-suggested-meals {
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px dashed var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.coach-suggested-label {
+  font-size: 0.73rem;
+  font-weight: 700;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.coach-log-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  padding: 8px 10px;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.82rem;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.coach-log-btn:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.coach-log-btn-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+
+.coach-log-btn-plus {
+  flex-shrink: 0;
+  background: var(--accent);
+  color: #fffdf9;
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 3px 7px;
+  border-radius: 7px;
+}
+
+.coach-log-btn-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.coach-log-btn-meta {
+  flex-shrink: 0;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
 .coach-composer {
   padding: 10px 12px;
   position: sticky;
@@ -2234,10 +2307,17 @@ select:focus {
 .coach-input-row {
   display: flex;
   align-items: flex-end;
-  gap: 8px;
+  gap: 6px;
+}
+
+.coach-photo-picker-wrap {
+  position: relative;
+  flex-shrink: 0;
 }
 
 .coach-input-row textarea {
+  flex: 1;
+  min-width: 0;
   height: 42px;
   min-height: 42px;
   max-height: 120px;
@@ -2258,13 +2338,26 @@ select:focus {
 
 .coach-send-btn {
   height: 42px;
-  padding: 0 16px;
+  padding: 0 15px;
   flex-shrink: 0;
 }
 
 @media (max-width: 560px) {
   .coach-quick-grid {
     grid-template-columns: 1fr;
+  }
+  .coach-photo-btn {
+    width: 38px;
+    height: 38px;
+  }
+  .coach-send-btn {
+    height: 38px;
+    padding: 0 12px;
+  }
+  .coach-input-row textarea {
+    min-height: 38px;
+    height: 38px;
+    padding: 8px 10px;
   }
 }
 

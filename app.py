@@ -11,7 +11,7 @@ import logging
 import os
 import sqlite3
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -38,12 +38,15 @@ from calorie_tracker.security import (
     decrypt_api_key,
     encrypt_api_key,
     generate_recovery_key,
+    generate_temp_reset_code,
     hash_password,
     hash_recovery_key,
+    hash_temp_reset_code,
     mask_api_key,
     verify_password,
     verify_recovery_key,
     verify_session_token,
+    verify_temp_reset_code,
 )
 
 load_dotenv(override=True)
@@ -224,6 +227,11 @@ class RegenerateRecoveryKeyRequest(BaseModel):
     current_password: str = Field(min_length=1, max_length=128)
 
 
+class AdminTempResetRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=40)
+    ttl_minutes: int = Field(default=15, ge=5, le=60)
+
+
 class ApiKeyUpdateRequest(BaseModel):
     gemini_api_key: str = Field(default="")
 
@@ -366,8 +374,32 @@ def logout(response: Response):
 def reset_password(payload: ResetPasswordRequest, request: Request, response: Response):
     _check_reset_rate_limit(request, payload.username)
     user = db.get_user_by_username(payload.username)
-    if not user or not verify_recovery_key(payload.recovery_key, user.get("recovery_key_hash")):
+
+    valid_permanent = bool(user and verify_recovery_key(payload.recovery_key, user.get("recovery_key_hash")))
+    valid_temp = False
+    temp_expired = False
+
+    if user and not valid_permanent and user.get("temp_reset_hash"):
+        if verify_temp_reset_code(payload.recovery_key, user.get("temp_reset_hash")):
+            exp_raw = user.get("temp_reset_expires_at")
+            try:
+                exp_dt = datetime.fromisoformat(exp_raw) if exp_raw else None
+            except Exception:
+                exp_dt = None
+            if exp_dt is not None and exp_dt.tzinfo is None:
+                exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+            if exp_dt is not None and datetime.now(timezone.utc) <= exp_dt:
+                valid_temp = True
+            else:
+                temp_expired = True
+
+    if not user or (not valid_permanent and not valid_temp):
         _record_reset_failure(request, payload.username)
+        if temp_expired:
+            raise HTTPException(
+                status_code=401,
+                detail="Platnost jednorázového resetovacího kódu vypršela. Požádej správce o nový.",
+            )
         raise HTTPException(
             status_code=401,
             detail="Neplatné uživatelské jméno nebo obnovovací kód.",
@@ -386,6 +418,40 @@ def reset_password(payload: ResetPasswordRequest, request: Request, response: Re
         "token": token,
         "user": _public_user(updated),
         "recovery_key": new_recovery_key,
+        "used_temp_code": valid_temp,
+    }
+
+
+@app.post("/api/admin/temp-reset-code")
+def admin_issue_temp_reset_code(payload: AdminTempResetRequest, request: Request):
+    """Issue a short-lived (default 15 min) single-use reset code for a user, guarded by ADMIN_RESET_TOKEN."""
+    admin_secret = os.getenv("ADMIN_RESET_TOKEN", "").strip()
+    if not admin_secret:
+        raise HTTPException(
+            status_code=503,
+            detail="Admin reset není na serveru povolen (nastav proměnnou prostředí ADMIN_RESET_TOKEN).",
+        )
+    provided = request.headers.get("x-admin-token", "").strip()
+    if not provided or not hmac.compare_digest(provided.encode("utf-8"), admin_secret.encode("utf-8")):
+        raise HTTPException(status_code=403, detail="Neplatný admin token.")
+
+    user = db.get_user_by_username(payload.username)
+    if not user:
+        raise HTTPException(status_code=404, detail="Uživatel nebyl nalezen.")
+
+    temp_code = generate_temp_reset_code()
+    expires_at = datetime.now(timezone.utc) + timedelta(minutes=payload.ttl_minutes)
+    db.set_user_temp_reset_code(
+        user["id"],
+        temp_reset_hash=hash_temp_reset_code(temp_code),
+        expires_at_iso=expires_at.isoformat(),
+    )
+    logger.info("Admin issued temp reset code for user=%s (ttl=%d min)", user["username"], payload.ttl_minutes)
+    return {
+        "username": user["username"],
+        "temp_reset_code": temp_code,
+        "expires_at": expires_at.isoformat(),
+        "ttl_minutes": payload.ttl_minutes,
     }
 
 
