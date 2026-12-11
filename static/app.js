@@ -95,12 +95,12 @@
     });
   }
 
-  function showToast(msg) {
+  function showToast(msg, durationMs = 2600) {
     const toast = el("toast");
     toast.textContent = msg;
     toast.classList.remove("hidden");
     clearTimeout(showToast._timer);
-    showToast._timer = setTimeout(() => toast.classList.add("hidden"), 2600);
+    showToast._timer = setTimeout(() => toast.classList.add("hidden"), durationMs);
   }
 
   async function api(url, options = {}, timeoutMs = 75000) {
@@ -753,13 +753,16 @@
   }
 
   async function updateWaterDelta(deltaMl) {
+    const prevWater = Number(currentDayData?.habits?.water_ml || 0);
     try {
       const habits = await api(`/api/habits/${currentDate}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ water_delta_ml: deltaMl }),
       });
+      if (currentDayData) currentDayData.habits = habits;
       renderHabits(habits);
+      if (deltaMl > 0) checkWaterEasterEgg(prevWater, habits);
     } catch (err) {
       showToast(err.message);
     }
@@ -1477,8 +1480,16 @@
         }
         if (barcodeUpdatedOk) {
           showToast(`Uloženo do deníku i pod EAN ${barcodeToUpdate} ✓`);
+        } else if (mealDate !== currentDate) {
+          showToast(`Uloženo na ${prettyDate(mealDate)} ✓`);
         } else {
-          showToast(mealDate !== currentDate ? `Uloženo na ${prettyDate(mealDate)} ✓` : "Uloženo do deníku ✓");
+          const mealKcal = cleanItems.reduce((s, it) => s + (Number(it.kcal) || 0), 0);
+          const funMsg = getMealEasterEggMessage(mealName, cleanItems, mealKcal);
+          if (funMsg) {
+            showToast(funMsg, 4200);
+          } else {
+            showToast("Uloženo do deníku ✓");
+          }
         }
         el("mealTextInput").value = "";
         clearSelectedImage();
@@ -1486,6 +1497,7 @@
 
       closeReviewPanel();
       await loadDay();
+      if (currentDayData) checkSniperEasterEgg(currentDayData);
     } catch (err) {
       showToast(err.message);
     } finally {
@@ -3233,6 +3245,7 @@
   el("topbarSearchInput")?.addEventListener("input", (e) => {
     const val = e.target.value;
     el("topbarSearchClear")?.classList.toggle("hidden", !val.trim());
+    checkSearchEasterEgg(val);
     if (activeTab === "goals") filterSettings(val);
     else if (activeTab === "favorites") filterFavoritesAndRecent(val);
   });
@@ -3273,6 +3286,244 @@
     applyDetailToggle();
   });
   applyDetailToggle();
+
+  // --- Fun Easter Eggs (zero UI clutter, zero API calls) ---
+
+  function launchConfetti(emojis = ["🍗", "🥦", "💪", "🥑", "🔥", "⭐"], count = 24) {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const layer = document.createElement("div");
+    layer.className = "easter-confetti-layer";
+    for (let i = 0; i < count; i++) {
+      const piece = document.createElement("span");
+      piece.className = "easter-confetti-piece";
+      piece.textContent = emojis[i % emojis.length];
+      piece.style.left = `${Math.random() * 96 + 2}%`;
+      piece.style.animationDelay = `${(Math.random() * 0.45).toFixed(2)}s`;
+      piece.style.setProperty("--fall-dur", `${(1.4 + Math.random() * 1.1).toFixed(2)}s`);
+      piece.style.setProperty("--drift-x", `${Math.round((Math.random() - 0.5) * 160)}px`);
+      piece.style.setProperty("--spin-deg", `${Math.round((Math.random() > 0.5 ? 1 : -1) * (360 + Math.random() * 360))}deg`);
+      layer.appendChild(piece);
+    }
+    document.body.appendChild(layer);
+    setTimeout(() => layer.remove(), 3100);
+  }
+
+  function triggerGoldRingPulse(durationMs = 3600) {
+    const wrap = document.querySelector(".kcal-ring-wrap");
+    if (!wrap) return;
+    wrap.classList.add("ring-gold-pulse");
+    clearTimeout(triggerGoldRingPulse._t);
+    triggerGoldRingPulse._t = setTimeout(() => wrap.classList.remove("ring-gold-pulse"), durationMs);
+  }
+
+  function triggerBarrelRoll() {
+    const shell = document.querySelector(".app-shell");
+    if (!shell) return;
+    shell.classList.remove("barrel-roll");
+    void shell.offsetWidth;
+    shell.classList.add("barrel-roll");
+    setTimeout(() => shell.classList.remove("barrel-roll"), 1150);
+  }
+
+  function eggOncePerKey(storageKey) {
+    try {
+      if (localStorage.getItem(storageKey)) return false;
+      localStorage.setItem(storageKey, "1");
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function getMealEasterEggMessage(mealName, items, totalKcal) {
+    const now = new Date();
+    const hour = now.getHours();
+    const minute = now.getMinutes();
+    if (hour < 4 || (hour === 4 && minute <= 30)) {
+      if (eggOncePerKey(`kalorie_egg_owl_${currentDate}`)) {
+        return "🦉 Půlnoční nájezd na lednici zaznamenán. Nikomu to neřeknu!";
+      }
+    }
+
+    const haystack = normalizeSearchText(
+      `${mealName} ${(items || []).map((i) => i.name).join(" ")}`
+    );
+    if (totalKcal <= 0 && /\b(nic|vzduch|voda|nicota)\b/.test(haystack)) {
+      return "💨 0 kcal — fotosyntéza úspěšně aktivována.";
+    }
+    if (/\b(pivo|plzen|pilsner|radegast|kozel|branik|desitka|dvanactka|pivecko)\b/.test(haystack)) {
+      return "🍺 Tekutý chleba zapsán. Český izotonický nápoj schválen.";
+    }
+    if (/\b(kebab|doner|durum|gyros)\b/.test(haystack)) {
+      return "🌯 Kebab zapsán! Salát uvnitř se počítá jako zelenina, ne?";
+    }
+    if (/\b(svickova|gulas|rizek|smazak|smazeny syr|vepro knedlo)\b/.test(haystack)) {
+      return "🇨🇿 Česká klasika zapsána. Babička by byla pyšná!";
+    }
+    if (/\b(pizza|burger|cheeseburger|big mac|mekac|mcdonald|kfc)\b/.test(haystack)) {
+      return "🍕 Soul food zapsán. Zítra dáme o sérii dřepů navíc!";
+    }
+    if (/\b(kure.*ryz|tvaroh|protein|whey|skyr)\b/.test(haystack)) {
+      return "💪 Klasický gym-bro fuel! Anabolismus +10.";
+    }
+    if (/\b(kava|espresso|cappuccino|latte|monster|red bull|redbull|energitak)\b/.test(haystack)) {
+      return "☕ Kofein zapsán. Krevní oběh oficiálně nastartován.";
+    }
+    return null;
+  }
+
+  function checkSniperEasterEgg(dayData) {
+    const goalKcal = Number(dayData?.goals?.daily_kcal || 0);
+    const eatenKcal = Number(dayData?.totals?.kcal || 0);
+    if (goalKcal < 800 || eatenKcal < 500) return;
+    if (Math.abs(goalKcal - eatenKcal) > 25) return;
+    if (!eggOncePerKey(`kalorie_egg_sniper_${dayData.date}`)) return;
+
+    const goalProt = Number(dayData?.goals?.protein_g || 0);
+    const eatenProt = Number(dayData?.totals?.protein_g || 0);
+    const protHit = goalProt > 0 && eatenProt >= goalProt * 0.95;
+
+    triggerGoldRingPulse(4200);
+    launchConfetti(["🎯", "🏆", "🔥", "💪", "✨"], 26);
+    setTimeout(() => {
+      showToast(
+        protHit
+          ? "🎯 ABSOLUTNÍ SNIPER! Kalorie na chlup a bílkoviny splněny!"
+          : "🎯 Kalorický sniper! Trefeno na pár kalorií přesně!",
+        4600
+      );
+    }, 350);
+  }
+
+  function checkWaterEasterEgg(prevMl, habits) {
+    const curMl = Number(habits?.water_ml || 0);
+    const goalMl = Number(habits?.water_goal_ml || 2500);
+    if (curMl >= 5000 && prevMl < 5000 && eggOncePerKey(`kalorie_egg_whale_${currentDate}`)) {
+      launchConfetti(["🐋", "🌊", "💧", "🫧"], 22);
+      showToast("🐋 5 litrů vody?! Nejsi náhodou velryba?", 4200);
+      return;
+    }
+    if (goalMl > 0 && curMl >= goalMl && prevMl < goalMl && eggOncePerKey(`kalorie_egg_water_${currentDate}`)) {
+      launchConfetti(["💧", "🌊", "🧊", "✨"], 20);
+      showToast("💧 Pitný režim splněn! Ledviny ti posílají srdíčko.", 4000);
+    }
+  }
+
+  const BRAND_EGG_QUOTES = [
+    "💪 Anabolické okno právě otevřeno na 42 minut!",
+    "🔥 Tvá bazální rychlost stoupla o 0,001 kcal z toho klikání.",
+    "🍗 Tajný režim: Kalorie o víkendu se nepočítají (kecám, počítají).",
+    "🥦 +500 k odhodlání. Ale tu vodu si stejně dopij!",
+    "⚡ Bílkoviny najety. Svaly schvalují toto klikání.",
+  ];
+  let brandClickCount = 0;
+  let brandClickTimer = null;
+  document.querySelector(".topbar .brand")?.addEventListener("click", () => {
+    brandClickCount += 1;
+    clearTimeout(brandClickTimer);
+    brandClickTimer = setTimeout(() => {
+      brandClickCount = 0;
+    }, 1400);
+
+    const brandEl = document.querySelector(".topbar .brand");
+    if (brandClickCount === 5) {
+      brandEl?.classList.remove("brand-spin");
+      void brandEl?.offsetWidth;
+      brandEl?.classList.add("brand-spin");
+      launchConfetti(["🍗", "🥦", "💪", "🥑", "🔥", "⭐"], 26);
+      const quote = BRAND_EGG_QUOTES[Math.floor(Math.random() * BRAND_EGG_QUOTES.length)];
+      showToast(quote, 4200);
+    } else if (brandClickCount === 10) {
+      brandClickCount = 0;
+      brandEl?.classList.remove("brand-spin");
+      void brandEl?.offsetWidth;
+      brandEl?.classList.add("brand-spin");
+      triggerGoldRingPulse(4500);
+      launchConfetti(["🏆", "💪", "⚡", "👑", "🔥"], 36);
+      showToast("🏆 LIGHT WEIGHT BABY! (Tajný level 2 odemčen)", 4500);
+    }
+  });
+
+  const RING_EGG_QUOTES = [
+    "🍽️ Nejlepší cvik na břicho? Odtlačení se od stolu.",
+    "🏃 Kdyby se chození k lednici počítalo jako kardio, už máš maraton.",
+    "🥚 Bílkoviny jsou kámoš, tuky taky — jen kalorie hlídají skóre.",
+    "🎯 Konzistence vždycky porazí dokonalost. Jedeš dobře!",
+    "🥗 Jeden salát z tebe neudělá atleta a jeden burger ti nezničí formu.",
+  ];
+  let ringClickCount = 0;
+  let ringClickTimer = null;
+  document.querySelector(".kcal-ring-wrap")?.addEventListener("click", () => {
+    ringClickCount += 1;
+    clearTimeout(ringClickTimer);
+    ringClickTimer = setTimeout(() => {
+      ringClickCount = 0;
+    }, 1400);
+    if (ringClickCount >= 5) {
+      ringClickCount = 0;
+      const wrap = document.querySelector(".kcal-ring-wrap");
+      wrap?.classList.remove("ring-spin");
+      void wrap?.offsetWidth;
+      wrap?.classList.add("ring-spin");
+      const quote = RING_EGG_QUOTES[Math.floor(Math.random() * RING_EGG_QUOTES.length)];
+      showToast(quote, 4400);
+    }
+  });
+
+  let lastSearchEgg = "";
+  function checkSearchEasterEgg(rawVal) {
+    const q = normalizeSearchText(rawVal);
+    if (!q || q === lastSearchEgg) return;
+    if (q === "cheatday" || q === "cheat day") {
+      lastSearchEgg = q;
+      launchConfetti(["🍕", "🍩", "🍔", "🍟", "🍦"], 30);
+      showToast("🎉 Cheat day aktivován! (Kalorie ale počítám dál, sorry.)", 4400);
+    } else if (q === "arnold") {
+      lastSearchEgg = q;
+      launchConfetti(["💪", "🏆", "🏋️", "🔥"], 28);
+      showToast("🏆 „I'll be back... pro další porci tvarohu.“ — Arnold", 4400);
+    } else if (q === "42") {
+      lastSearchEgg = q;
+      showToast("🌌 42 — odpověď na život, vesmír a gramy bílkovin na porci.", 4400);
+    } else if (q === "barrel" || q === "do a barrel roll") {
+      lastSearchEgg = q;
+      triggerBarrelRoll();
+      showToast("🌀 Do a barrel roll!", 3200);
+    } else if (q.length < 2) {
+      lastSearchEgg = "";
+    }
+  }
+
+  const KONAMI_SEQ = [
+    "ArrowUp",
+    "ArrowUp",
+    "ArrowDown",
+    "ArrowDown",
+    "ArrowLeft",
+    "ArrowRight",
+    "ArrowLeft",
+    "ArrowRight",
+    "b",
+    "a",
+  ];
+  let konamiPos = 0;
+  document.addEventListener("keydown", (e) => {
+    const expected = KONAMI_SEQ[konamiPos];
+    const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    if (key === expected) {
+      konamiPos += 1;
+      if (konamiPos === KONAMI_SEQ.length) {
+        konamiPos = 0;
+        const wrap = document.querySelector(".kcal-ring-wrap");
+        wrap?.classList.add("ring-rainbow");
+        setTimeout(() => wrap?.classList.remove("ring-rainbow"), 7000);
+        launchConfetti(["🕹️", "🌈", "💪", "🍗", "🔥", "⭐"], 40);
+        showToast("🕹️ KONAMI CODE! +9999 imaginárních bílkovin (do deníku se fakt nepíšou).", 5000);
+      }
+    } else {
+      konamiPos = key === KONAMI_SEQ[0] ? 1 : 0;
+    }
+  });
 
   // Register PWA Service Worker
   if ("serviceWorker" in navigator) {
