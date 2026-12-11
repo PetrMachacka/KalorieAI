@@ -756,10 +756,34 @@
     }
   }
 
+  const NUTRIENT_FIELDS = [
+    "kcal",
+    "protein_g",
+    "carbs_g",
+    "sugar_g",
+    "fat_g",
+    "saturated_fat_g",
+    "fiber_g",
+    "salt_g",
+  ];
+
+  function buildPerGramRates(it) {
+    const g = Number(it.estimated_grams) || 0;
+    if (g <= 0) return null;
+    const rates = {};
+    for (const key of NUTRIENT_FIELDS) {
+      rates[key] = (Number(it[key]) || 0) / g;
+    }
+    return rates;
+  }
+
   function openReviewPanel(draft) {
     draftMeal = {
       ...draft,
-      items: draft.items.map((it) => ({ ...it })),
+      items: draft.items.map((it) => ({
+        ...it,
+        _perGram: buildPerGramRates(it),
+      })),
     };
 
     el("reviewHeading").textContent = draft.editingMealId
@@ -877,32 +901,42 @@
     }
 
     const newVal = Math.max(0, parseFloat(input.value) || 0);
-    if (field === "estimated_grams" && item.estimated_grams > 0) {
-      const factor = newVal / item.estimated_grams;
+    if (field === "estimated_grams") {
       item.estimated_grams = newVal;
-      item.kcal = round1(item.kcal * factor);
-      item.protein_g = round1(item.protein_g * factor);
-      item.carbs_g = round1(item.carbs_g * factor);
-      item.sugar_g = round1((item.sugar_g || 0) * factor);
-      item.fat_g = round1(item.fat_g * factor);
-      item.saturated_fat_g = round1((item.saturated_fat_g || 0) * factor);
-      item.fiber_g = round1((item.fiber_g || 0) * factor);
-      item.salt_g = Math.round((item.salt_g || 0) * factor * 100) / 100;
-      // Sync sibling inputs in this row without stealing focus
-      row.querySelector('[data-field="kcal"]').value = Math.round(item.kcal);
-      row.querySelector('[data-field="protein_g"]').value = item.protein_g.toFixed(1);
-      row.querySelector('[data-field="carbs_g"]').value = item.carbs_g.toFixed(1);
-      row.querySelector('[data-field="fat_g"]').value = item.fat_g.toFixed(1);
-      const sugarEl = row.querySelector('[data-field="sugar_g"]');
-      const satFatEl = row.querySelector('[data-field="saturated_fat_g"]');
-      const fiberEl = row.querySelector('[data-field="fiber_g"]');
-      const saltEl = row.querySelector('[data-field="salt_g"]');
-      if (sugarEl) sugarEl.value = item.sugar_g.toFixed(1);
-      if (satFatEl) satFatEl.value = item.saturated_fat_g.toFixed(1);
-      if (fiberEl) fiberEl.value = item.fiber_g.toFixed(1);
-      if (saltEl) saltEl.value = item.salt_g.toFixed(2);
+      if (item._perGram) {
+        item.kcal = round1(item._perGram.kcal * newVal);
+        item.protein_g = round1(item._perGram.protein_g * newVal);
+        item.carbs_g = round1(item._perGram.carbs_g * newVal);
+        item.sugar_g = round1(item._perGram.sugar_g * newVal);
+        item.fat_g = round1(item._perGram.fat_g * newVal);
+        item.saturated_fat_g = round1(item._perGram.saturated_fat_g * newVal);
+        item.fiber_g = round1(item._perGram.fiber_g * newVal);
+        item.salt_g = Math.round(item._perGram.salt_g * newVal * 100) / 100;
+        // Sync sibling inputs in this row without stealing focus
+        row.querySelector('[data-field="kcal"]').value = Math.round(item.kcal);
+        row.querySelector('[data-field="protein_g"]').value = item.protein_g.toFixed(1);
+        row.querySelector('[data-field="carbs_g"]').value = item.carbs_g.toFixed(1);
+        row.querySelector('[data-field="fat_g"]').value = item.fat_g.toFixed(1);
+        const sugarEl = row.querySelector('[data-field="sugar_g"]');
+        const satFatEl = row.querySelector('[data-field="saturated_fat_g"]');
+        const fiberEl = row.querySelector('[data-field="fiber_g"]');
+        const saltEl = row.querySelector('[data-field="salt_g"]');
+        if (sugarEl) sugarEl.value = item.sugar_g.toFixed(1);
+        if (satFatEl) satFatEl.value = item.saturated_fat_g.toFixed(1);
+        if (fiberEl) fiberEl.value = item.fiber_g.toFixed(1);
+        if (saltEl) saltEl.value = item.salt_g.toFixed(2);
+      } else if (newVal > 0) {
+        item._perGram = buildPerGramRates(item);
+      }
     } else {
       item[field] = newVal;
+      if (NUTRIENT_FIELDS.includes(field) && item.estimated_grams > 0) {
+        if (!item._perGram) {
+          item._perGram = buildPerGramRates(item);
+        } else {
+          item._perGram[field] = newVal / item.estimated_grams;
+        }
+      }
     }
     updateReviewTotals();
   }
@@ -2264,7 +2298,7 @@
   });
   el("addItemBtn").addEventListener("click", () => {
     if (!draftMeal) return;
-    draftMeal.items.push({
+    const newItem = {
       name: "Nová položka",
       estimated_grams: 100,
       kcal: 100,
@@ -2276,7 +2310,9 @@
       fiber_g: 1,
       salt_g: 0.2,
       confidence: "high",
-    });
+    };
+    newItem._perGram = buildPerGramRates(newItem);
+    draftMeal.items.push(newItem);
     renderReviewItems();
   });
 
