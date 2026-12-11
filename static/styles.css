@@ -2027,6 +2027,48 @@ select:focus {
   color: var(--accent);
 }
 
+.auth-link-btn {
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.83rem;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 4px 6px;
+  align-self: center;
+  transition: color 0.15s ease;
+}
+
+.auth-link-btn:hover {
+  color: var(--accent);
+}
+
+.recovery-overlay {
+  z-index: 115;
+}
+
+.recovery-code-box {
+  background: var(--surface-2);
+  border: 1.5px dashed var(--accent);
+  border-radius: 13px;
+  padding: 14px 12px;
+  text-align: center;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 1.12rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--text);
+  user-select: all;
+  margin-bottom: 14px;
+}
+
+.recovery-modal-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .barcode-card {
   width: 100%;
   max-width: 440px;

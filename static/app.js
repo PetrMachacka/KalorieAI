@@ -148,14 +148,31 @@
     });
   }
 
+  function openRecoveryKeyModal(code, title = "Ulož si obnovovací kód", desc = null) {
+    if (!code) return;
+    if (el("recoveryModalTitle")) el("recoveryModalTitle").textContent = title;
+    if (desc && el("recoveryModalDesc")) el("recoveryModalDesc").textContent = desc;
+    if (el("recoveryKeyValue")) el("recoveryKeyValue").textContent = code;
+    el("recoveryKeyModal")?.classList.remove("hidden");
+  }
+
+  function closeRecoveryKeyModal() {
+    el("recoveryKeyModal")?.classList.add("hidden");
+    if (el("recoveryKeyValue")) el("recoveryKeyValue").textContent = "";
+  }
+
   function setAuthMode(mode) {
-    authMode = mode === "register" ? "register" : "login";
-    document.querySelectorAll(".auth-tab").forEach((t) => {
-      t.classList.toggle("active", t.dataset.authMode === authMode);
-    });
+    authMode = mode === "register" ? "register" : mode === "reset" ? "reset" : "login";
     const isReg = authMode === "register";
+    const isReset = authMode === "reset";
+    document.querySelectorAll(".auth-tab").forEach((t) => {
+      t.classList.toggle("active", !isReset && t.dataset.authMode === authMode);
+    });
+    el("authForm")?.classList.toggle("hidden", isReset);
+    el("resetPasswordForm")?.classList.toggle("hidden", !isReset);
     el("authRegisterExtras")?.classList.toggle("hidden", !isReg);
     el("authInviteInput")?.classList.toggle("hidden", !isReg || !inviteRequired);
+    el("forgotPasswordLink")?.classList.toggle("hidden", isReg || isReset);
     el("authPasswordInput").autocomplete = isReg ? "new-password" : "current-password";
     const confirmInput = el("authPasswordConfirmInput");
     if (confirmInput) {
@@ -164,10 +181,19 @@
     }
     resetPasswordVisibility();
     el("authSubmitBtn").textContent = isReg ? "Vytvořit účet" : "Přihlásit se";
-    el("authSubtitle").textContent = isReg
-      ? "Vytvoř si účet. Tvůj deník i Gemini API klíč budou oddělené od ostatních."
-      : "Přihlas se do svého kalorického deníku.";
+    el("authSubtitle").textContent = isReset
+      ? "Zadej uživatelské jméno, jednorázový obnovovací kód (Recovery Key) a nové heslo."
+      : isReg
+        ? "Vytvoř si účet. Tvůj deník i Gemini API klíč budou oddělené od ostatních."
+        : "Přihlas se do svého kalorického deníku.";
     el("authError")?.classList.add("hidden");
+    if (isReset) {
+      const existingUser = el("authUsernameInput")?.value.trim();
+      if (existingUser && el("resetUsernameInput") && !el("resetUsernameInput").value) {
+        el("resetUsernameInput").value = existingUser;
+      }
+      el("resetRecoveryKeyInput")?.focus();
+    }
   }
 
   function showAuthOverlay() {
@@ -181,6 +207,9 @@
     if (el("authPasswordConfirmInput")) el("authPasswordConfirmInput").value = "";
     if (el("authApiKeyInput")) el("authApiKeyInput").value = "";
     if (el("authInviteInput")) el("authInviteInput").value = "";
+    if (el("resetRecoveryKeyInput")) el("resetRecoveryKeyInput").value = "";
+    if (el("resetNewPasswordInput")) el("resetNewPasswordInput").value = "";
+    if (el("resetNewPasswordConfirmInput")) el("resetNewPasswordConfirmInput").value = "";
     resetPasswordVisibility();
     el("authError")?.classList.add("hidden");
   }
@@ -197,6 +226,14 @@
       }
     }
     el("missingKeyBanner")?.classList.toggle("hidden", Boolean(currentUser.has_api_key));
+    const rkBadge = el("recoveryKeyStatusBadge");
+    if (rkBadge) {
+      rkBadge.textContent = currentUser.has_recovery_key ? "Aktivní ✓" : "Nenastaven";
+    }
+    const rkBtn = el("regenRecoveryBtn");
+    if (rkBtn) {
+      rkBtn.textContent = currentUser.has_recovery_key ? "Vygenerovat nový kód" : "Vytvořit kód";
+    }
     if (el("accurateModelSelect")) {
       el("accurateModelSelect").value = currentUser.accurate_model || "gemini-4-hydrogen";
     }
@@ -265,7 +302,147 @@
       restoreCoachHistory();
       hideAuthOverlay();
       showToast(authMode === "register" ? `Vítej, ${currentUser.username}! ✓` : `Přihlášen jako ${currentUser.username} ✓`);
+      if (res.recovery_key) {
+        openRecoveryKeyModal(
+          res.recovery_key,
+          "Účet vytvořen — ulož si obnovovací kód",
+          "Tento kód se zobrazuje pouze jednou. Ulož si ho na bezpečné místo (např. do správce hesel) — použiješ ho, kdybys někdy zapomněl heslo."
+        );
+      }
       await loadDay();
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove("hidden");
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function handleResetPasswordSubmit(e) {
+    e.preventDefault();
+    const username = el("resetUsernameInput")?.value.trim() || "";
+    const recoveryKey = el("resetRecoveryKeyInput")?.value.trim() || "";
+    const newPassword = el("resetNewPasswordInput")?.value || "";
+    const confirmPassword = el("resetNewPasswordConfirmInput")?.value || "";
+    const errEl = el("authError");
+    errEl.classList.add("hidden");
+
+    if (newPassword.length < 6) {
+      errEl.textContent = "Nové heslo musí mít alespoň 6 znaků.";
+      errEl.classList.remove("hidden");
+      el("resetNewPasswordInput")?.focus();
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      errEl.textContent = "Nová hesla se neshodují. Zkontroluj prosím obě pole.";
+      errEl.classList.remove("hidden");
+      el("resetNewPasswordConfirmInput")?.focus();
+      return;
+    }
+
+    const btn = el("resetPasswordSubmitBtn");
+    btn.disabled = true;
+    try {
+      const res = await api("/api/auth/reset-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username,
+          recovery_key: recoveryKey,
+          new_password: newPassword,
+        }),
+      });
+      currentUser = res.user;
+      updateAccountUI();
+      restoreCoachHistory();
+      hideAuthOverlay();
+      setAuthMode("login");
+      showToast("Heslo bylo obnoveno a jsi přihlášen ✓");
+      if (res.recovery_key) {
+        openRecoveryKeyModal(
+          res.recovery_key,
+          "Nový obnovovací kód",
+          "Původní obnovovací kód byl použit a zneplatněn. Ulož si prosím tento nový kód pro případné budoucí obnovení hesla."
+        );
+      }
+      await loadDay();
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove("hidden");
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function handleChangePasswordSubmit(e) {
+    e.preventDefault();
+    const currentPassword = el("currentPasswordInput")?.value || "";
+    const newPassword = el("newPasswordInput")?.value || "";
+    const confirmPassword = el("newPasswordConfirmInput")?.value || "";
+    const errEl = el("changePasswordError");
+    errEl.classList.add("hidden");
+
+    if (newPassword.length < 6) {
+      errEl.textContent = "Nové heslo musí mít alespoň 6 znaků.";
+      errEl.classList.remove("hidden");
+      el("newPasswordInput")?.focus();
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      errEl.textContent = "Nová hesla se neshodují.";
+      errEl.classList.remove("hidden");
+      el("newPasswordConfirmInput")?.focus();
+      return;
+    }
+
+    const btn = el("changePasswordBtn");
+    btn.disabled = true;
+    try {
+      await api("/api/account/password", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          current_password: currentPassword,
+          new_password: newPassword,
+        }),
+      });
+      el("currentPasswordInput").value = "";
+      el("newPasswordInput").value = "";
+      el("newPasswordConfirmInput").value = "";
+      resetPasswordVisibility();
+      showToast("Heslo úspěšně změněno ✓");
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove("hidden");
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function handleRegenerateRecoveryKey(e) {
+    e.preventDefault();
+    const currentPassword = el("regenPasswordInput")?.value || "";
+    const errEl = el("regenRecoveryError");
+    errEl.classList.add("hidden");
+    if (!currentPassword) return;
+
+    const btn = el("regenRecoveryBtn");
+    btn.disabled = true;
+    try {
+      const res = await api("/api/account/recovery-key/regenerate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ current_password: currentPassword }),
+      });
+      currentUser = res.user;
+      updateAccountUI();
+      el("regenPasswordInput").value = "";
+      resetPasswordVisibility();
+      openRecoveryKeyModal(
+        res.recovery_key,
+        "Nový obnovovací kód",
+        "Ulož si tento kód na bezpečné místo. Zobrazuje se jen jednou a případný předchozí kód už neplatí."
+      );
     } catch (err) {
       errEl.textContent = err.message;
       errEl.classList.remove("hidden");
@@ -2622,6 +2799,22 @@
   el("calcTdeeBtn").addEventListener("click", calculateTdee);
   el("importJsonInput")?.addEventListener("change", handleImportJson);
   el("authForm")?.addEventListener("submit", handleAuthSubmit);
+  el("resetPasswordForm")?.addEventListener("submit", handleResetPasswordSubmit);
+  el("forgotPasswordLink")?.addEventListener("click", () => setAuthMode("reset"));
+  el("backToLoginLink")?.addEventListener("click", () => setAuthMode("login"));
+  el("changePasswordForm")?.addEventListener("submit", handleChangePasswordSubmit);
+  el("regenRecoveryForm")?.addEventListener("submit", handleRegenerateRecoveryKey);
+  el("closeRecoveryModalBtn")?.addEventListener("click", closeRecoveryKeyModal);
+  el("copyRecoveryKeyBtn")?.addEventListener("click", async () => {
+    const code = el("recoveryKeyValue")?.textContent?.trim();
+    if (!code) return;
+    try {
+      await navigator.clipboard.writeText(code);
+      showToast("Obnovovací kód zkopírován ✓");
+    } catch {
+      showToast("Označ kód a zkopíruj ho ručně (Ctrl+C)");
+    }
+  });
   el("apiKeyForm")?.addEventListener("submit", handleSaveApiKey);
   el("accurateModelSelect")?.addEventListener("change", handleAccurateModelChange);
   el("habitsConfigForm")?.addEventListener("submit", handleSaveHabitsConfig);

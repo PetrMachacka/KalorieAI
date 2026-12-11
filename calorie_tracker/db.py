@@ -127,6 +127,7 @@ class CalorieDB:
                     "water_goal_ml": f"INTEGER NOT NULL DEFAULT {DEFAULT_WATER_GOAL_ML}",
                     "supplements_json": f"TEXT NOT NULL DEFAULT '{json.dumps(DEFAULT_SUPPLEMENTS, ensure_ascii=False)}'",
                     "tdee_profile_json": "TEXT",
+                    "recovery_key_hash": "TEXT",
                 },
             )
             self._ensure_columns(
@@ -260,6 +261,7 @@ class CalorieDB:
             "id": row["id"],
             "username": row["username"],
             "password_hash": row["password_hash"],
+            "recovery_key_hash": row["recovery_key_hash"] if "recovery_key_hash" in row.keys() else None,
             "gemini_api_key_enc": row["gemini_api_key_enc"],
             "use_priority": bool(row["use_priority"]),
             "accurate_model": row["accurate_model"] or "gemini-4-hydrogen",
@@ -281,15 +283,16 @@ class CalorieDB:
         username: str,
         password_hash: str,
         gemini_api_key_enc: Optional[str] = None,
+        recovery_key_hash: Optional[str] = None,
     ) -> dict[str, Any]:
         clean_username = username.strip()
         with self._connect() as conn:
             cur = conn.execute(
                 """
-                INSERT INTO users (username, password_hash, gemini_api_key_enc, created_at)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO users (username, password_hash, gemini_api_key_enc, recovery_key_hash, created_at)
+                VALUES (?, ?, ?, ?, ?)
                 """,
-                (clean_username, password_hash, gemini_api_key_enc, datetime.now().isoformat()),
+                (clean_username, password_hash, gemini_api_key_enc, recovery_key_hash, datetime.now().isoformat()),
             )
             user_id = cur.lastrowid
             # Ensure default goals row exists (preserves migrated goals for user_id=1)
@@ -318,6 +321,39 @@ class CalorieDB:
             conn.execute(
                 "UPDATE users SET gemini_api_key_enc = ? WHERE id = ?",
                 (gemini_api_key_enc, user_id),
+            )
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+            return self._row_to_user_dict(row) if row else None
+
+    def set_user_password(self, user_id: int, password_hash: str) -> Optional[dict[str, Any]]:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE users SET password_hash = ? WHERE id = ?",
+                (password_hash, user_id),
+            )
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+            return self._row_to_user_dict(row) if row else None
+
+    def set_user_recovery_key_hash(self, user_id: int, recovery_key_hash: str) -> Optional[dict[str, Any]]:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE users SET recovery_key_hash = ? WHERE id = ?",
+                (recovery_key_hash, user_id),
+            )
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+            return self._row_to_user_dict(row) if row else None
+
+    def reset_password_with_recovery_key(
+        self,
+        user_id: int,
+        new_password_hash: str,
+        new_recovery_key_hash: str,
+    ) -> Optional[dict[str, Any]]:
+        """Atomically update password hash and rotate the one-time recovery key hash."""
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE users SET password_hash = ?, recovery_key_hash = ? WHERE id = ?",
+                (new_password_hash, new_recovery_key_hash, user_id),
             )
             row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
             return self._row_to_user_dict(row) if row else None

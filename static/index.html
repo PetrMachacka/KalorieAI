@@ -14,7 +14,7 @@
   <link rel="manifest" href="/static/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=38" />
+  <link rel="stylesheet" href="/static/styles.css?v=39" />
 </head>
 <body>
   <div class="app-shell">
@@ -691,7 +691,71 @@
           </div>
         </details>
 
-        <!-- Category 4: App & Data -->
+        <!-- Category 4: Account Security -->
+        <details class="card settings-group" data-settings-group="security" data-search="zabezpeceni heslo zmena hesla obnova recovery key zalozni kod ucet">
+          <summary class="settings-summary">
+            <div class="settings-summary-left">
+              <span class="settings-icon">
+                <svg class="ico" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+              </span>
+              <div>
+                <h2>Zabezpečení účtu</h2>
+                <p class="muted small">Změna hesla a záložní obnovovací kód</p>
+              </div>
+            </div>
+            <span class="settings-chevron">▾</span>
+          </summary>
+
+          <div class="settings-body">
+            <div class="settings-subblock" style="border-top: none; padding-top: 0; margin-top: 0;" data-search="zmena hesla heslo ucet">
+              <h3>Změna hesla</h3>
+              <form id="changePasswordForm" class="analyze-form" style="margin-top: 8px;">
+                <div class="password-field">
+                  <input type="password" id="currentPasswordInput" placeholder="Současné heslo" autocomplete="current-password" required />
+                  <button type="button" class="password-toggle-btn" data-toggle-password="currentPasswordInput" aria-label="Zobrazit heslo" aria-pressed="false" title="Zobrazit heslo">
+                    <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+                  </button>
+                </div>
+                <div class="password-field">
+                  <input type="password" id="newPasswordInput" placeholder="Nové heslo (min. 6 znaků)" autocomplete="new-password" required />
+                  <button type="button" class="password-toggle-btn" data-toggle-password="newPasswordInput" aria-label="Zobrazit heslo" aria-pressed="false" title="Zobrazit heslo">
+                    <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+                  </button>
+                </div>
+                <div class="password-field">
+                  <input type="password" id="newPasswordConfirmInput" placeholder="Nové heslo znovu pro kontrolu" autocomplete="new-password" required />
+                  <button type="button" class="password-toggle-btn" data-toggle-password="newPasswordConfirmInput" aria-label="Zobrazit heslo" aria-pressed="false" title="Zobrazit heslo">
+                    <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+                  </button>
+                </div>
+                <button type="submit" class="btn btn-primary btn-sm" id="changePasswordBtn" style="align-self: flex-start;">Změnit heslo</button>
+              </form>
+              <div id="changePasswordError" class="alert alert-error hidden"></div>
+            </div>
+
+            <div class="settings-subblock" data-search="recovery key obnovovaci kod zapomenute heslo zalozni kod">
+              <div class="card-title-row" style="margin-bottom: 4px;">
+                <h3>Obnovovací kód (Recovery Key)</h3>
+                <span class="badge" id="recoveryKeyStatusBadge">Nenastaven</span>
+              </div>
+              <p class="muted small" style="margin-bottom: 10px;">
+                Slouží k resetu zapomenutého hesla bez e-mailu. Kód se zobrazí jen jednou (v DB je uložen jen jeho hash) a vygenerováním nového se starý zneplatní.
+              </p>
+              <form id="regenRecoveryForm" class="refine-wrap" style="margin-bottom: 0;">
+                <div class="password-field" style="flex: 1;">
+                  <input type="password" id="regenPasswordInput" placeholder="Potvrď současné heslo" autocomplete="current-password" required />
+                  <button type="button" class="password-toggle-btn" data-toggle-password="regenPasswordInput" aria-label="Zobrazit heslo" aria-pressed="false" title="Zobrazit heslo">
+                    <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+                  </button>
+                </div>
+                <button type="submit" class="btn btn-secondary" id="regenRecoveryBtn">Vygenerovat kód</button>
+              </form>
+              <div id="regenRecoveryError" class="alert alert-error hidden"></div>
+            </div>
+          </div>
+        </details>
+
+        <!-- Category 5: App & Data -->
         <details class="card settings-group" data-settings-group="data" data-search="aplikace telefon pwa instalace plocha export import zaloha csv excel json data">
           <summary class="settings-summary">
             <div class="settings-summary-left">
@@ -812,8 +876,43 @@
           </p>
         </div>
         <button type="submit" class="btn btn-primary" id="authSubmitBtn">Přihlásit se</button>
+        <button type="button" class="auth-link-btn" id="forgotPasswordLink">Zapomenuté heslo?</button>
+      </form>
+
+      <form id="resetPasswordForm" class="analyze-form hidden">
+        <input type="text" id="resetUsernameInput" placeholder="Uživatelské jméno" autocomplete="username" required />
+        <input type="text" id="resetRecoveryKeyInput" placeholder="Obnovovací kód (KAI-XXXX-XXXX-XXXX)" autocomplete="off" autocapitalize="characters" spellcheck="false" required />
+        <div class="password-field">
+          <input type="password" id="resetNewPasswordInput" placeholder="Nové heslo (min. 6 znaků)" autocomplete="new-password" required />
+          <button type="button" class="password-toggle-btn" data-toggle-password="resetNewPasswordInput" aria-label="Zobrazit heslo" aria-pressed="false" title="Zobrazit heslo">
+            <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+          </button>
+        </div>
+        <div class="password-field">
+          <input type="password" id="resetNewPasswordConfirmInput" placeholder="Nové heslo znovu pro kontrolu" autocomplete="new-password" required />
+          <button type="button" class="password-toggle-btn" data-toggle-password="resetNewPasswordConfirmInput" aria-label="Zobrazit heslo" aria-pressed="false" title="Zobrazit heslo">
+            <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+          </button>
+        </div>
+        <button type="submit" class="btn btn-primary" id="resetPasswordSubmitBtn">Obnovit heslo</button>
+        <button type="button" class="auth-link-btn" id="backToLoginLink">← Zpět na přihlášení</button>
       </form>
       <div id="authError" class="alert alert-error hidden"></div>
+    </div>
+  </div>
+
+  <!-- One-time Recovery Key Display Modal -->
+  <div id="recoveryKeyModal" class="auth-overlay recovery-overlay hidden">
+    <div class="card auth-card">
+      <h2 id="recoveryModalTitle" style="margin-bottom: 8px;">Ulož si obnovovací kód</h2>
+      <p id="recoveryModalDesc" class="muted small" style="margin-bottom: 14px;">
+        Tento kód se zobrazuje pouze jednou. Ulož si ho na bezpečné místo (např. do správce hesel) — použiješ ho, kdybys někdy zapomněl heslo.
+      </p>
+      <div class="recovery-code-box" id="recoveryKeyValue">KAI-XXXX-XXXX-XXXX</div>
+      <div class="recovery-modal-actions">
+        <button type="button" class="btn btn-secondary" id="copyRecoveryKeyBtn">Zkopírovat kód</button>
+        <button type="button" class="btn btn-primary" id="closeRecoveryModalBtn">Mám uloženo — pokračovat</button>
+      </div>
     </div>
   </div>
 
@@ -856,6 +955,6 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js?v=38"></script>
+  <script src="/static/app.js?v=39"></script>
 </body>
 </html>

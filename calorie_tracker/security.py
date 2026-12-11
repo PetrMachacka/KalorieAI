@@ -15,6 +15,7 @@ from cryptography.fernet import Fernet, InvalidToken
 
 SESSION_TTL_SECONDS = 60 * 60 * 24 * 30  # 30 days
 _FALLBACK_SECRET_PATH = Path("data/.app_secret")
+_RECOVERY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # Excludes ambiguous 0/O/1/I
 
 
 def _get_master_secret() -> bytes:
@@ -61,6 +62,38 @@ def verify_password(password: str, stored_hash: str) -> bool:
         return hmac.compare_digest(actual, expected)
     except Exception:
         return False
+
+
+# --- One-time Recovery Key (60-bit entropy, stored as scrypt hash) ---
+
+
+def generate_recovery_key() -> str:
+    """Generate a human-friendly recovery key like KAI-XXXX-XXXX-XXXX."""
+    groups = ["".join(secrets.choice(_RECOVERY_ALPHABET) for _ in range(4)) for _ in range(3)]
+    return f"KAI-{'-'.join(groups)}"
+
+
+def normalize_recovery_key(raw: str) -> str:
+    """Normalize whitespace, dashes, and case so pasted or manually typed keys match reliably."""
+    cleaned = "".join(ch for ch in (raw or "").upper() if ch.isalnum())
+    if cleaned.startswith("KAI") and len(cleaned) == 15:
+        return f"KAI-{cleaned[3:7]}-{cleaned[7:11]}-{cleaned[11:15]}"
+    if len(cleaned) == 12:
+        return f"KAI-{cleaned[0:4]}-{cleaned[4:8]}-{cleaned[8:12]}"
+    return cleaned
+
+
+def hash_recovery_key(recovery_key: str) -> str:
+    return hash_password(normalize_recovery_key(recovery_key))
+
+
+def verify_recovery_key(raw_input: str, stored_hash: Optional[str]) -> bool:
+    if not raw_input or not stored_hash:
+        return False
+    normalized = normalize_recovery_key(raw_input)
+    if len(normalized) < 12:
+        return False
+    return verify_password(normalized, stored_hash)
 
 
 # --- API key encryption ---

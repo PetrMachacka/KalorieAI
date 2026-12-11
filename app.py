@@ -37,9 +37,12 @@ from calorie_tracker.security import (
     create_session_token,
     decrypt_api_key,
     encrypt_api_key,
+    generate_recovery_key,
     hash_password,
+    hash_recovery_key,
     mask_api_key,
     verify_password,
+    verify_recovery_key,
     verify_session_token,
 )
 
@@ -65,6 +68,36 @@ if _cors_raw:
     )
 
 SESSION_COOKIE_NAME = "kalorie_session"
+_RESET_ATTEMPTS: dict[str, list[float]] = {}
+_RESET_WINDOW_SECONDS = 600.0
+_RESET_MAX_ATTEMPTS = 5
+
+
+def _check_reset_rate_limit(request: Request, username: str) -> None:
+    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    client_ip = forwarded or (request.client.host if request.client else "unknown")
+    bucket_key = f"{client_ip}:{username.strip().lower()}"
+    now = time.monotonic()
+    recent = [ts for ts in _RESET_ATTEMPTS.get(bucket_key, []) if now - ts < _RESET_WINDOW_SECONDS]
+    if len(recent) >= _RESET_MAX_ATTEMPTS:
+        _RESET_ATTEMPTS[bucket_key] = recent
+        raise HTTPException(
+            status_code=429,
+            detail="Příliš mnoho neúspěšných pokusů o obnovení hesla. Zkus to prosím za 10 minut.",
+        )
+    _RESET_ATTEMPTS[bucket_key] = recent
+
+
+def _record_reset_failure(request: Request, username: str) -> None:
+    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    client_ip = forwarded or (request.client.host if request.client else "unknown")
+    bucket_key = f"{client_ip}:{username.strip().lower()}"
+    now = time.monotonic()
+    recent = [ts for ts in _RESET_ATTEMPTS.get(bucket_key, []) if now - ts < _RESET_WINDOW_SECONDS]
+    recent.append(now)
+    if len(_RESET_ATTEMPTS) > 1000:
+        _RESET_ATTEMPTS.clear()
+    _RESET_ATTEMPTS[bucket_key] = recent
 
 
 def _get_invite_code() -> str:
@@ -103,6 +136,7 @@ def _public_user(user: dict[str, Any]) -> dict[str, Any]:
         "id": user["id"],
         "username": user["username"],
         "has_api_key": bool(api_key),
+        "has_recovery_key": bool(user.get("recovery_key_hash")),
         "api_key_source": source,
         "api_key_hint": mask_api_key(api_key) if source == "user" else ("server .env" if source == "server_fallback" else None),
         "accurate_model": safe_model,
@@ -173,6 +207,21 @@ class RegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     username: str = Field(min_length=1, max_length=40)
     password: str = Field(min_length=1, max_length=128)
+
+
+class ResetPasswordRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=40)
+    recovery_key: str = Field(min_length=6, max_length=64)
+    new_password: str = Field(min_length=6, max_length=128)
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=6, max_length=128)
+
+
+class RegenerateRecoveryKeyRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
 
 
 class ApiKeyUpdateRequest(BaseModel):
@@ -266,11 +315,13 @@ def register(payload: RegisterRequest, request: Request, response: Response):
     if payload.gemini_api_key and payload.gemini_api_key.strip():
         enc_key = encrypt_api_key(payload.gemini_api_key.strip())
 
+    recovery_key = generate_recovery_key()
     try:
         user = db.create_user(
             username=username,
             password_hash=hash_password(payload.password),
             gemini_api_key_enc=enc_key,
+            recovery_key_hash=hash_recovery_key(recovery_key),
         )
     except sqlite3.IntegrityError as exc:
         raise HTTPException(status_code=409, detail="Toto uživatelské jméno už existuje.") from exc
@@ -281,6 +332,7 @@ def register(payload: RegisterRequest, request: Request, response: Response):
         "authenticated": True,
         "token": token,
         "user": _public_user(user),
+        "recovery_key": recovery_key,
     }
 
 
@@ -303,6 +355,67 @@ def login(payload: LoginRequest, request: Request, response: Response):
 def logout(response: Response):
     response.delete_cookie(SESSION_COOKIE_NAME)
     return {"authenticated": False}
+
+
+@app.post("/api/auth/reset-password")
+def reset_password(payload: ResetPasswordRequest, request: Request, response: Response):
+    _check_reset_rate_limit(request, payload.username)
+    user = db.get_user_by_username(payload.username)
+    if not user or not verify_recovery_key(payload.recovery_key, user.get("recovery_key_hash")):
+        _record_reset_failure(request, payload.username)
+        raise HTTPException(
+            status_code=401,
+            detail="Neplatné uživatelské jméno nebo obnovovací kód.",
+        )
+
+    new_recovery_key = generate_recovery_key()
+    updated = db.reset_password_with_recovery_key(
+        user["id"],
+        new_password_hash=hash_password(payload.new_password),
+        new_recovery_key_hash=hash_recovery_key(new_recovery_key),
+    )
+    token = create_session_token(updated["id"])
+    _set_session_cookie(response, request, token)
+    return {
+        "authenticated": True,
+        "token": token,
+        "user": _public_user(updated),
+        "recovery_key": new_recovery_key,
+    }
+
+
+@app.put("/api/account/password")
+def change_password(
+    payload: ChangePasswordRequest,
+    request: Request,
+    response: Response,
+    user: dict[str, Any] = Depends(require_user),
+):
+    if not verify_password(payload.current_password, user["password_hash"]):
+        raise HTTPException(status_code=400, detail="Současné heslo není správné.")
+    if payload.current_password == payload.new_password:
+        raise HTTPException(status_code=400, detail="Nové heslo musí být jiné než současné.")
+
+    db.set_user_password(user["id"], hash_password(payload.new_password))
+    token = create_session_token(user["id"])
+    _set_session_cookie(response, request, token)
+    return {"ok": True}
+
+
+@app.post("/api/account/recovery-key/regenerate")
+def regenerate_recovery_key(
+    payload: RegenerateRecoveryKeyRequest,
+    user: dict[str, Any] = Depends(require_user),
+):
+    if not verify_password(payload.current_password, user["password_hash"]):
+        raise HTTPException(status_code=400, detail="Současné heslo není správné.")
+
+    new_recovery_key = generate_recovery_key()
+    updated = db.set_user_recovery_key_hash(user["id"], hash_recovery_key(new_recovery_key))
+    return {
+        "recovery_key": new_recovery_key,
+        "user": _public_user(updated),
+    }
 
 
 @app.put("/api/account/api-key")
