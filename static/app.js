@@ -136,7 +136,14 @@
     if (!input) return;
     input.type = visible ? "text" : "password";
     btn.setAttribute("aria-pressed", String(visible));
-    const label = visible ? "Skrýt heslo" : "Zobrazit heslo";
+    const isApiKey = targetId.includes("ApiKey");
+    const label = visible
+      ? isApiKey
+        ? "Skrýt API klíč"
+        : "Skrýt heslo"
+      : isApiKey
+        ? "Zobrazit API klíč"
+        : "Zobrazit heslo";
     btn.setAttribute("aria-label", label);
     btn.title = label;
     btn.innerHTML = visible ? EYE_OFF_ICON_SVG : EYE_ICON_SVG;
@@ -464,6 +471,7 @@
       });
       currentUser = res.user;
       el("accountApiKeyInput").value = "";
+      resetPasswordVisibility();
       updateAccountUI();
       showToast(keyVal ? "Gemini API klíč uložen ✓" : "Vlastní API klíč odebrán");
     } catch (err) {
@@ -530,9 +538,44 @@
     showToast("Odhlášeno");
   }
 
+  function updateFavoritesDateBanner() {
+    const banner = el("favTargetDateBanner");
+    if (!banner) return;
+    const isToday = currentDate === formatLocalDate(new Date());
+    banner.classList.toggle("hidden", isToday);
+    if (!isToday && el("favTargetDateText")) {
+      el("favTargetDateText").textContent = `Přidáváš do dne: ${prettyDate(currentDate)} (${currentDate})`;
+    }
+  }
+
   function updateTodayPill() {
     const isToday = currentDate === formatLocalDate(new Date());
     el("jumpTodayBtn")?.classList.toggle("hidden", isToday);
+    updateFavoritesDateBanner();
+  }
+
+  function updateOnlineStatus() {
+    el("offlineBanner")?.classList.toggle("hidden", navigator.onLine !== false);
+  }
+
+  function applyUrlLaunchParams() {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const tab = params.get("tab");
+      const focus = params.get("focus");
+      const validTabs = new Set(["diary", "favorites", "coach", "stats", "goals"]);
+      if (tab && validTabs.has(tab)) {
+        switchTab(tab);
+      }
+      if (focus === "add" && (!tab || tab === "diary")) {
+        el("mealTextInput")?.focus();
+      }
+      if (tab || focus) {
+        window.history.replaceState({}, "", window.location.pathname);
+      }
+    } catch {
+      // ignore malformed URL params
+    }
   }
 
   function applySelectedMode(mode) {
@@ -548,6 +591,7 @@
     el("dateDisplay").textContent = prettyDate(currentDate);
     updateTodayPill();
     applySelectedMode(selectedMode);
+    updateOnlineStatus();
     try {
       const status = await api("/api/auth/status");
       inviteRequired = Boolean(status.invite_required);
@@ -557,6 +601,7 @@
         restoreCoachHistory();
         hideAuthOverlay();
         await loadDay();
+        applyUrlLaunchParams();
       } else {
         setAuthMode(status.has_users ? "login" : "register");
         showAuthOverlay();
@@ -582,6 +627,10 @@
     el("dateDisplay").textContent = prettyDate(isoDate);
     updateTodayPill();
     loadDay();
+    if (activeTab === "stats") {
+      loadWeeklyStats();
+      loadWeightHistory();
+    }
   }
 
   function switchTab(tabName) {
@@ -608,7 +657,10 @@
     }
     if (tabName === "goals") filterSettings("");
 
-    if (tabName === "favorites") loadFavoritesAndRecent();
+    if (tabName === "favorites") {
+      updateFavoritesDateBanner();
+      loadFavoritesAndRecent();
+    }
     if (tabName === "stats") {
       loadWeeklyStats();
       loadWeightHistory();
@@ -618,11 +670,58 @@
 
   // --- Diary Loading & Rendering ---
 
+  function czechMealsCount(n) {
+    if (n === 1) return "1 jídlo";
+    if (n >= 2 && n <= 4) return `${n} jídla`;
+    return `${n} jídel`;
+  }
+
+  function updateCopyYesterdayBar(data) {
+    const bar = el("copyYesterdayCard");
+    if (!bar) return;
+    const mealCount = (data?.meals || []).length;
+    const prevCount = Number(data?.prev_day_meal_count || 0);
+    const show = mealCount === 0 && prevCount > 0;
+    bar.classList.toggle("hidden", !show);
+    if (show) {
+      const prevDate = shiftDate(currentDate, -1);
+      const isToday = currentDate === formatLocalDate(new Date());
+      const btnLabel = isToday ? "Zkopírovat včerejšek" : `Zkopírovat ${prettyDate(prevDate)}`;
+      if (el("copyYesterdayBtn")) {
+        el("copyYesterdayBtn").textContent = `${btnLabel} (${czechMealsCount(prevCount)})`;
+      }
+      if (el("copyYesterdayHint")) {
+        el("copyYesterdayHint").textContent = isToday
+          ? "Dnes ještě nic nemáš — můžeš převzít včerejší den."
+          : "Tento den je prázdný — můžeš zkopírovat předchozí den.";
+      }
+    }
+  }
+
+  async function handleCopyYesterday() {
+    const btn = el("copyYesterdayBtn");
+    if (!btn || btn.disabled) return;
+    const sourceDate = shiftDate(currentDate, -1);
+    btn.disabled = true;
+    try {
+      const res = await api(`/api/day/${currentDate}/copy-from/${sourceDate}`, {
+        method: "POST",
+      });
+      showToast(`Zkopírováno ${czechMealsCount(res.copied)} ✓`);
+      await loadDay();
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   async function loadDay() {
     try {
       currentDayData = await api(`/api/day/${currentDate}`);
       renderSummary(currentDayData);
       if (currentDayData.habits) renderHabits(currentDayData.habits);
+      updateCopyYesterdayBar(currentDayData);
       renderMealSlots(currentDayData.meals);
     } catch (err) {
       showToast(err.message);
@@ -1043,6 +1142,9 @@
     }
     el("reviewFavoriteCheck").checked = false;
     el("reviewFavoriteCheck").parentElement.classList.toggle("hidden", Boolean(draft.editingMealId));
+    const hasBarcode = Boolean(draft.barcode && !draft.editingMealId);
+    el("barcodeEditTools")?.classList.toggle("hidden", !hasBarcode);
+    if (el("updateBarcodeCacheCheck")) el("updateBarcodeCacheCheck").checked = false;
     el("refineWrap").classList.toggle("hidden", !draftMeal.interaction_id);
     el("saveMealBtn").textContent = draft.editingMealId ? "Uložit změny" : "Uložit do deníku";
 
@@ -1261,7 +1363,7 @@
 
     const btn = el("refineBtn");
     btn.disabled = true;
-    btn.textContent = "⏳...";
+    btn.textContent = "⏳ Upravuji…";
 
     try {
       const res = await api("/api/refine", {
@@ -1273,9 +1375,6 @@
           mode: selectedMode,
         }),
       });
-      if (res.priority_fallback) {
-        showToast("Priority není pro tvůj klíč dostupné (Free Tier) — použita standardní fronta.");
-      }
       el("refineInput").value = "";
       openReviewPanel({
         meal_name: res.analysis.meal_name,
@@ -1286,7 +1385,12 @@
         interaction_id: res.interaction_id,
         editingMealId: null,
       });
-      showToast("Návrh upraven přes Gemini");
+      if (res.model_fallback) {
+        const fbName = MODEL_NAMES[res.model] || res.model;
+        showToast(`Upraveno přes další stupeň kaskády: ${fbName} ⚡`);
+      } else {
+        showToast("Návrh upraven přes Gemini ✓");
+      }
     } catch (err) {
       showToast(err.message);
     } finally {
@@ -1336,6 +1440,10 @@
         });
         showToast(mealDate !== currentDate ? `Jídlo přesunuto na ${prettyDate(mealDate)} ✓` : "Jídlo aktualizováno");
       } else {
+        const barcodeToUpdate =
+          draftMeal.barcode && el("updateBarcodeCacheCheck")?.checked && cleanItems.length > 0
+            ? draftMeal.barcode
+            : null;
         await api("/api/meals", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1349,7 +1457,27 @@
             interaction_id: draftMeal.interaction_id,
           }),
         });
-        showToast(mealDate !== currentDate ? `Uloženo na ${prettyDate(mealDate)} ✓` : "Uloženo do deníku ✓");
+        let barcodeUpdatedOk = false;
+        if (barcodeToUpdate) {
+          try {
+            await api(`/api/barcode/${encodeURIComponent(barcodeToUpdate)}`, {
+              method: "PUT",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                meal_name: mealName,
+                item: cleanItems[0],
+              }),
+            });
+            barcodeUpdatedOk = true;
+          } catch {
+            // non-fatal; meal is already saved
+          }
+        }
+        if (barcodeUpdatedOk) {
+          showToast(`Uloženo do deníku i pod EAN ${barcodeToUpdate} ✓`);
+        } else {
+          showToast(mealDate !== currentDate ? `Uloženo na ${prettyDate(mealDate)} ✓` : "Uloženo do deníku ✓");
+        }
         el("mealTextInput").value = "";
         clearSelectedImage();
       }
@@ -1451,6 +1579,7 @@
         clarification_question: null,
         interaction_id: null,
         editingMealId: null,
+        barcode: res.barcode || clean,
       });
       showToast(res.source === "cache" ? "Načteno z lokální databáze ⚡" : "Produkt načten z Open Food Facts ✓");
     } catch (err) {
@@ -1492,6 +1621,7 @@
         clarification_question: null,
         interaction_id: null,
         editingMealId: null,
+        barcode: res.barcode || ean,
       });
       showToast(`Uloženo pod EAN ${ean} pro příští sken ✓`);
     } catch (err) {
@@ -1502,8 +1632,27 @@
     }
   }
 
+  async function openBarcodeLabelRescan(code, currentMealName = "") {
+    if (!code) return;
+    closeReviewPanel();
+    await stopBarcodeScanner();
+    barcodeBusy = false;
+    lastMissingBarcode = code;
+    el("barcodeModal")?.classList.remove("hidden");
+    el("scannerBox")?.classList.add("hidden");
+    if (el("manualBarcodeInput")) el("manualBarcodeInput").value = code;
+    if (el("fallbackEanText")) el("fallbackEanText").textContent = code;
+    if (el("fallbackProductName")) el("fallbackProductName").value = currentMealName || "";
+    if (el("fallbackLabelInput")) el("fallbackLabelInput").value = "";
+    if (el("fallbackLabelGalleryInput")) el("fallbackLabelGalleryInput").value = "";
+    el("barcodeStatus").textContent = `Vyfoť nutriční tabulku — nové hodnoty přepíšou uložený záznam pro EAN ${code}.`;
+    el("barcodeLabelFallback")?.classList.remove("hidden");
+  }
+
   async function openBarcodeModal() {
     el("barcodeModal")?.classList.remove("hidden");
+    el("scannerBox")?.classList.remove("hidden");
+    el("barcodeLabelFallback")?.classList.add("hidden");
     el("manualBarcodeInput").value = "";
     el("barcodeStatus").textContent = "Spouštím kameru...";
     barcodeBusy = false;
@@ -1934,35 +2083,43 @@
   async function loadWeeklyStats() {
     try {
       const stats = await api(`/api/stats/week?end_date=${currentDate}`);
-      el("weekAvgBadge").textContent = `Průměr: ${Math.round(stats.average_kcal)} kcal`;
-      const maxKcal = Math.max(stats.goals.daily_kcal * 1.15, ...stats.days.map((d) => d.kcal), 1);
+      const avgP = Math.round(stats.average_protein_g || 0);
+      el("weekAvgBadge").textContent = `Průměr: ${Math.round(stats.average_kcal)} kcal · ${avgP} g B`;
+      const maxKcal = Math.max(
+        stats.goals.daily_kcal * 1.15,
+        ...stats.days.map((d) => Math.max(d.kcal, (d.goal_kcal || stats.goals.daily_kcal) * 1.05)),
+        1
+      );
 
       el("weekChart").innerHTML = stats.days
         .map((d) => {
+          const dayGoal = d.goal_kcal || stats.goals.daily_kcal;
           const pct = Math.min((d.kcal / maxKcal) * 100, 100);
-          const over = d.kcal > stats.goals.daily_kcal;
+          const over = d.kcal > dayGoal;
           const [y, m, day] = d.logged_date.split("-").map(Number);
           const label = new Date(y, m - 1, day).toLocaleDateString("cs-CZ", { weekday: "short" });
+          const modeHint = d.day_mode === "training" ? " (Trénink)" : "";
           return `
-            <div class="bar-col">
+            <div class="bar-col" data-jump-date="${d.logged_date}" title="${d.logged_date}${modeHint} — cíl ${Math.round(dayGoal)} kcal (klikni pro otevření dne)">
               <div class="bar-val">${d.kcal > 0 ? Math.round(d.kcal) : "–"}</div>
               <div class="bar-track">
                 <div class="bar-fill ${over ? "over" : ""}" style="height:${pct}%"></div>
               </div>
-              <div class="bar-day">${label}</div>
+              <div class="bar-day">${label}${d.day_mode === "training" ? "·🏋️" : ""}</div>
             </div>`;
         })
         .join("");
 
       el("weekTable").innerHTML = [...stats.days]
         .reverse()
-        .map(
-          (d) => `
-          <div class="week-table-row">
-            <span>${prettyDate(d.logged_date)} (${d.logged_date})</span>
+        .map((d) => {
+          const modeBadge = d.day_mode === "training" ? `<span class="day-mode-badge" title="Tréninkový den (cíl ${Math.round(d.goal_kcal || stats.goals.daily_kcal)} kcal)">🏋️</span>` : "";
+          return `
+          <div class="week-table-row" data-jump-date="${d.logged_date}" title="Klikni pro otevření dne ${d.logged_date}">
+            <span>${prettyDate(d.logged_date)} (${d.logged_date})${modeBadge}</span>
             <span><strong>${Math.round(d.kcal)} kcal</strong> · B ${Math.round(d.protein_g)}g · S ${Math.round(d.carbs_g)}g · T ${Math.round(d.fat_g)}g</span>
-          </div>`
-        )
+          </div>`;
+        })
         .join("");
     } catch (err) {
       showToast(err.message);
@@ -1992,11 +2149,28 @@
     }
 
     const todayEntry = entries.find((e) => e.logged_date === currentDate);
-    if (todayEntry) el("weightInput").value = todayEntry.weight_kg.toFixed(1);
+    el("weightInput").value = todayEntry ? todayEntry.weight_kg.toFixed(1) : "";
 
     const wrap = el("weightChartWrap");
     const legend = el("weightLegend");
+    const tdeeBox = el("adaptiveTdeeBox");
     const recentEl = el("weightRecentList");
+
+    if (tdeeBox) {
+      const t = data.adaptive_tdee;
+      if (t && t.estimated_tdee_kcal) {
+        const sign = t.kg_per_week > 0 ? "+" : "";
+        tdeeBox.innerHTML =
+          `📊 <strong>Adaptivní odhad udržování (~${t.span_days} dní):</strong> ` +
+          `průměrný příjem <strong>${Math.round(t.avg_intake_kcal)} kcal</strong> · ` +
+          `trend váhy <strong>${sign}${t.kg_per_week.toFixed(2)} kg/týden</strong> → ` +
+          `reálné TDEE cca <strong>${Math.round(t.estimated_tdee_kcal)} kcal/den</strong>`;
+        tdeeBox.classList.remove("hidden");
+      } else {
+        tdeeBox.classList.add("hidden");
+        tdeeBox.innerHTML = "";
+      }
+    }
 
     if (entries.length === 0) {
       wrap.innerHTML = `<p class="muted small">Zatím nemáš žádný záznam váhy. Zapiš první ranní váhu výše.</p>`;
@@ -2058,7 +2232,7 @@
     const lastLabel = entries[entries.length - 1].logged_date.slice(5);
 
     wrap.innerHTML = `
-      <svg class="weight-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+      <svg class="weight-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">
         ${gridLines}
         ${entries.length > 1 ? `<polyline fill="none" stroke="rgba(59,110,140,0.48)" stroke-width="1.8" points="${dailyPoints}" />` : ""}
         ${entries.length > 1 ? `<polyline fill="none" stroke="#4a7c59" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" points="${ma7Points}" />` : ""}
@@ -2643,6 +2817,14 @@
   // --- Wire Events ---
 
   el("jumpTodayBtn")?.addEventListener("click", () => setDate(formatLocalDate(new Date())));
+  el("favJumpTodayBtn")?.addEventListener("click", () => setDate(formatLocalDate(new Date())));
+  el("copyYesterdayBtn")?.addEventListener("click", handleCopyYesterday);
+  el("rescanBarcodeLabelBtn")?.addEventListener("click", () => {
+    if (!draftMeal?.barcode) return;
+    openBarcodeLabelRescan(draftMeal.barcode, el("reviewMealName")?.value.trim() || draftMeal.meal_name);
+  });
+  window.addEventListener("online", updateOnlineStatus);
+  window.addEventListener("offline", updateOnlineStatus);
   el("prevDayBtn").addEventListener("click", () => setDate(shiftDate(currentDate, -1)));
   el("nextDayBtn").addEventListener("click", () => setDate(shiftDate(currentDate, 1)));
   el("manualMealBtn")?.addEventListener("click", openManualMealReview);
@@ -2824,10 +3006,21 @@
   });
   applyTheme(themeChoice);
   el("weightForm")?.addEventListener("submit", handleWeightSubmit);
+  const handleStatsJumpClick = (e) => {
+    const row = e.target.closest("[data-jump-date]");
+    if (!row) return;
+    const targetDate = row.dataset.jumpDate;
+    if (!targetDate) return;
+    setDate(targetDate);
+    switchTab("diary");
+  };
+  el("weekChart")?.addEventListener("click", handleStatsJumpClick);
+  el("weekTable")?.addEventListener("click", handleStatsJumpClick);
   el("weightRecentList")?.addEventListener("click", async (e) => {
     const btn = e.target.closest("[data-del-weight]");
     if (!btn) return;
     const d = btn.dataset.delWeight;
+    if (!confirm(`Opravdu smazat záznam váhy pro ${d}?`)) return;
     try {
       await api(`/api/weight/${d}`, { method: "DELETE" });
       showToast("Záznam váhy smazán");

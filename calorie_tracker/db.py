@@ -898,6 +898,14 @@ class CalorieDB:
             "fiber_g": round(goals.fiber_g - totals["fiber_g"], 1),
             "salt_g": round(goals.salt_g - totals["salt_g"], 2),
         }
+        prev_date_str = (target_date - timedelta(days=1)).isoformat()
+        with self._connect() as conn:
+            prev_row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM meal_logs WHERE user_id = ? AND logged_date = ?",
+                (user_id, prev_date_str),
+            ).fetchone()
+            prev_day_meal_count = int(prev_row["cnt"]) if prev_row else 0
+
         return {
             "date": target_date.isoformat(),
             "day_mode": day_mode,
@@ -906,7 +914,33 @@ class CalorieDB:
             "remaining": remaining,
             "meals": meals,
             "habits": habits,
+            "prev_day_meal_count": prev_day_meal_count,
         }
+
+    def copy_day_meals(
+        self,
+        source_date: date,
+        target_date: date,
+        user_id: int = 1,
+    ) -> list[dict[str, Any]]:
+        """Copy all meals from source_date onto target_date as new non-favorite entries."""
+        source_meals = self.get_meals_by_date(source_date, user_id=user_id)
+        created: list[dict[str, Any]] = []
+        for m in source_meals:
+            items = [FoodItem.model_validate(i) for i in m["items"]]
+            new_meal = MealLog(
+                logged_date=target_date,
+                logged_at=datetime.now(),
+                meal_type=m["meal_type"],
+                meal_name=m["meal_name"],
+                items=items,
+                assumptions=m.get("assumptions") or [],
+                notes=m.get("notes"),
+                is_favorite=False,
+                interaction_id=None,
+            )
+            created.append(self.create_meal(new_meal, user_id=user_id))
+        return created
 
     def export_user_data(self, user_id: int) -> dict[str, Any]:
         """Export all diary meals, goal presets, daily habits, and weight logs for one user."""
@@ -1272,15 +1306,81 @@ class CalorieDB:
             return [self._row_to_meal_dict(r) for r in rows]
 
     def get_recent_meals(self, limit: int = 15, user_id: int = 1) -> list[dict[str, Any]]:
+        fetch_limit = max(limit * 5, 150)
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT * FROM meal_logs WHERE user_id = ? ORDER BY logged_at DESC, id DESC LIMIT ?",
-                (user_id, limit),
+                (user_id, fetch_limit),
             ).fetchall()
-            return [self._row_to_meal_dict(r) for r in rows]
+        deduped: list[dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+        for r in rows:
+            meal = self._row_to_meal_dict(r)
+            key = (meal["meal_name"].strip().lower(), meal["meal_type"])
+            if key in seen:
+                continue
+            seen.add(key)
+            deduped.append(meal)
+            if len(deduped) >= limit:
+                break
+        return deduped
+
+    def get_adaptive_tdee(self, end_date: date, user_id: int = 1) -> Optional[dict[str, Any]]:
+        """Estimate real maintenance kcal (adaptive TDEE) from logged calories + 7d MA weight trend."""
+        weight_data = self.get_weight_history(end_date, days=28, user_id=user_id)
+        entries = weight_data["entries"]
+        if len(entries) < 2:
+            return None
+
+        # Prefer ~14-day window if we have at least 7 days of span; otherwise widen up to 28 days
+        cutoff_14 = (end_date - timedelta(days=14)).isoformat()
+        recent_14 = [e for e in entries if e["logged_date"] >= cutoff_14]
+        chosen = recent_14 if (
+            len(recent_14) >= 2
+            and (date.fromisoformat(recent_14[-1]["logged_date"]) - date.fromisoformat(recent_14[0]["logged_date"])).days >= 6
+        ) else entries
+
+        d_first = date.fromisoformat(chosen[0]["logged_date"])
+        d_last = date.fromisoformat(chosen[-1]["logged_date"])
+        span_days = (d_last - d_first).days
+        if span_days < 6:
+            return None
+
+        with self._connect() as conn:
+            kcal_rows = conn.execute(
+                """
+                SELECT logged_date, SUM(total_kcal) AS kcal
+                FROM meal_logs
+                WHERE user_id = ? AND logged_date BETWEEN ? AND ?
+                GROUP BY logged_date
+                HAVING SUM(total_kcal) > 0
+                """,
+                (user_id, d_first.isoformat(), d_last.isoformat()),
+            ).fetchall()
+
+        if len(kcal_rows) < 5:
+            return None
+
+        avg_kcal = sum(float(r["kcal"]) for r in kcal_rows) / len(kcal_rows)
+        delta_ma7 = float(chosen[-1]["ma7_kg"]) - float(chosen[0]["ma7_kg"])
+        daily_surplus = (delta_ma7 * 7700.0) / span_days
+        estimated_tdee = round(avg_kcal - daily_surplus)
+        if estimated_tdee < 1000 or estimated_tdee > 6500:
+            return None
+
+        kg_per_week = round((delta_ma7 * 7.0) / span_days, 2)
+        return {
+            "estimated_tdee_kcal": int(estimated_tdee),
+            "avg_intake_kcal": int(round(avg_kcal)),
+            "kg_per_week": kg_per_week,
+            "span_days": span_days,
+            "logged_calorie_days": len(kcal_rows),
+            "weight_points": len(chosen),
+        }
 
     def get_weekly_stats(self, end_date: date, days: int = 7, user_id: int = 1) -> dict[str, Any]:
-        goals = self.get_goals(user_id=user_id)
+        presets = self.get_all_goal_presets(user_id=user_id)
+        goals = presets["rest"]
         start_date = end_date - timedelta(days=days - 1)
         with self._connect() as conn:
             rows = conn.execute(
@@ -1303,11 +1403,25 @@ class CalorieDB:
                 """,
                 (user_id, start_date.isoformat(), end_date.isoformat()),
             ).fetchall()
+            mode_rows = conn.execute(
+                """
+                SELECT logged_date, day_mode
+                FROM daily_habits
+                WHERE user_id = ? AND logged_date BETWEEN ? AND ?
+                """,
+                (user_id, start_date.isoformat(), end_date.isoformat()),
+            ).fetchall()
 
         by_date = {r["logged_date"]: dict(r) for r in rows}
+        modes_by_date = {
+            r["logged_date"]: ("training" if r["day_mode"] == "training" else "rest")
+            for r in mode_rows
+        }
         series = []
         for offset in range(days):
             d = (start_date + timedelta(days=offset)).isoformat()
+            mode = modes_by_date.get(d, "rest")
+            day_goal_kcal = float(presets[mode]["daily_kcal"])
             entry = by_date.get(
                 d,
                 {
@@ -1323,6 +1437,8 @@ class CalorieDB:
                     "meal_count": 0,
                 },
             )
+            entry["day_mode"] = mode
+            entry["goal_kcal"] = day_goal_kcal
             series.append(entry)
 
         logged_days = [s for s in series if s["meal_count"] > 0]
@@ -1331,10 +1447,17 @@ class CalorieDB:
             if logged_days
             else 0.0
         )
+        avg_protein = (
+            round(sum(s["protein_g"] for s in logged_days) / len(logged_days), 1)
+            if logged_days
+            else 0.0
+        )
         return {
             "start_date": start_date.isoformat(),
             "end_date": end_date.isoformat(),
-            "goals": goals.model_dump(),
+            "goals": goals,
+            "presets": presets,
             "average_kcal": avg_kcal,
+            "average_protein_g": avg_protein,
             "days": series,
         }

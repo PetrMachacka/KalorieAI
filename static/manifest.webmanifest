@@ -28,5 +28,21 @@
       "type": "image/png",
       "purpose": "maskable"
     }
+  ],
+  "shortcuts": [
+    {
+      "name": "Přidat jídlo",
+      "short_name": "Přidat",
+      "description": "Rychle zapsat jídlo do deníku",
+      "url": "/?tab=diary&focus=add",
+      "icons": [{ "src": "/static/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "AI Kouč",
+      "short_name": "Kouč",
+      "description": "Otevřít chat s AI nutričním koučem",
+      "url": "/?tab=coach",
+      "icons": [{ "src": "/static/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    }
   ]
 }

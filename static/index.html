@@ -14,7 +14,7 @@
   <link rel="manifest" href="/static/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=39" />
+  <link rel="stylesheet" href="/static/styles.css?v=40" />
 </head>
 <body>
   <div class="app-shell">
@@ -51,6 +51,10 @@
         Nový chat
       </button>
     </header>
+
+    <div id="offlineBanner" class="offline-banner hidden" role="status" aria-live="polite">
+      Jsi offline — změny a AI analýza vyžadují připojení k internetu.
+    </div>
 
     <!-- Main Content -->
     <main class="main-content">
@@ -347,6 +351,17 @@
             <button type="button" class="btn btn-secondary" id="refineBtn">Upravit</button>
           </div>
 
+          <!-- Barcode Cache Update Tools (shown only for EAN products) -->
+          <div id="barcodeEditTools" class="barcode-edit-tools hidden">
+            <label class="checkbox-label">
+              <input type="checkbox" id="updateBarcodeCacheCheck" />
+              <span>Uložit opravené hodnoty i pro příští sken EAN</span>
+            </label>
+            <button type="button" class="btn btn-ghost btn-sm" id="rescanBarcodeLabelBtn" title="Znovu vyfotit nutriční etiketu pro tento EAN">
+              ↻ Přefotit etiketu
+            </button>
+          </div>
+
           <div class="review-actions">
             <label class="checkbox-label">
               <input type="checkbox" id="reviewFavoriteCheck" />
@@ -358,12 +373,24 @@
           </div>
         </div>
 
+        <!-- Copy Previous Day Bar (shown only when day is empty and previous day has meals) -->
+        <div id="copyYesterdayCard" class="copy-yesterday-bar hidden">
+          <span class="muted small" id="copyYesterdayHint">Tento den je zatím prázdný</span>
+          <button type="button" class="btn btn-secondary btn-sm" id="copyYesterdayBtn">
+            Zkopírovat včerejšek
+          </button>
+        </div>
+
         <!-- Meal Slots List -->
         <div id="mealsContainer" class="meals-container"></div>
       </section>
 
       <!-- TAB 2: FAVORITES & RECENT -->
       <section id="tab-favorites" class="tab-panel">
+        <div id="favTargetDateBanner" class="fav-date-banner hidden">
+          <span id="favTargetDateText">Přidáváš do jiného dne</span>
+          <button type="button" class="btn btn-secondary btn-sm" id="favJumpTodayBtn">Přepnout na Dnes</button>
+        </div>
         <div class="card">
           <h2>Oblíbená jídla ★</h2>
           <p class="muted small">Přidání jedním kliknutím bez volání Gemini API.</p>
@@ -465,6 +492,7 @@
             <span><i class="legend-dot daily"></i> Denní váha</span>
             <span><i class="legend-dot ma7"></i> 7denní klouzavý průměr</span>
           </div>
+          <div id="adaptiveTdeeBox" class="adaptive-tdee-box hidden"></div>
           <div id="weightRecentList" class="week-table" style="margin-top: 10px;"></div>
         </div>
       </section>
@@ -656,7 +684,12 @@
                 Získáš ho na <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" class="accent-link">Google AI Studio ↗</a>.
               </p>
               <form id="apiKeyForm" class="refine-wrap" style="margin-bottom: 0;">
-                <input type="password" id="accountApiKeyInput" placeholder="Vlož nový Gemini API klíč (AIza...)" autocomplete="off" />
+                <div class="password-field" style="flex: 1;">
+                  <input type="password" id="accountApiKeyInput" placeholder="Vlož nový Gemini API klíč (AIza...)" autocomplete="off" />
+                  <button type="button" class="password-toggle-btn" data-toggle-password="accountApiKeyInput" aria-label="Zobrazit API klíč" aria-pressed="false" title="Zobrazit API klíč">
+                    <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+                  </button>
+                </div>
                 <button type="submit" class="btn btn-primary" id="saveApiKeyBtn">Uložit klíč</button>
               </form>
             </div>
@@ -869,7 +902,12 @@
               <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
             </button>
           </div>
-          <input type="password" id="authApiKeyInput" placeholder="Tvůj Gemini API klíč (volitelné — lze doplnit v Profilu)" autocomplete="off" />
+          <div class="password-field">
+            <input type="password" id="authApiKeyInput" placeholder="Tvůj Gemini API klíč (volitelné — lze doplnit v Profilu)" autocomplete="off" />
+            <button type="button" class="password-toggle-btn" data-toggle-password="authApiKeyInput" aria-label="Zobrazit API klíč" aria-pressed="false" title="Zobrazit API klíč">
+              <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
           <input type="text" id="authInviteInput" class="hidden" placeholder="Kód pozvánky" autocomplete="off" />
           <p class="muted small">
             Bezplatný klíč získáš na <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" class="accent-link">Google AI Studio ↗</a>.
@@ -955,6 +993,6 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js?v=39"></script>
+  <script src="/static/app.js?v=40"></script>
 </body>
 </html>

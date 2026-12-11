@@ -278,6 +278,11 @@ class RelogMealRequest(BaseModel):
     meal_type: Optional[MealType] = None
 
 
+class UpdateBarcodeRequest(BaseModel):
+    meal_name: str = Field(min_length=1)
+    item: FoodItem
+
+
 # --- Health & Auth endpoints ---
 
 
@@ -790,12 +795,65 @@ async def save_barcode_from_label(
     return {"found": True, "source": "label_scan", **cached_product}
 
 
+@app.put("/api/barcode/{code}")
+def update_cached_barcode(
+    code: str,
+    payload: UpdateBarcodeRequest,
+    user: dict[str, Any] = Depends(require_user),
+):
+    """Overwrite a cached EAN product with user-corrected nutrition values normalized to 100 g."""
+    try:
+        clean = normalize_barcode(code)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    item_dict = payload.item.model_dump()
+    grams = float(item_dict.get("estimated_grams") or 100.0)
+    if grams > 0 and abs(grams - 100.0) > 0.5:
+        factor = 100.0 / grams
+        item_dict["estimated_grams"] = 100.0
+        for field in ("kcal", "protein_g", "carbs_g", "sugar_g", "fat_g", "saturated_fat_g", "fiber_g"):
+            item_dict[field] = round(float(item_dict.get(field) or 0) * factor, 1)
+        item_dict["salt_g"] = round(float(item_dict.get("salt_g") or 0) * factor, 2)
+    else:
+        item_dict["estimated_grams"] = 100.0
+
+    final_name = payload.meal_name.strip() or item_dict["name"]
+    item_dict["name"] = final_name
+    item_dict["confidence"] = "high"
+
+    cached_product = {
+        "barcode": clean,
+        "meal_name": final_name,
+        "assumptions": [
+            f"Upraveno ručně pod EAN {clean} — hodnoty jsou na 100 g, uprav gramáž podle své porce."
+        ],
+        "item": item_dict,
+    }
+    db.save_cached_barcode(clean, cached_product)
+    return {"updated": True, **cached_product}
+
+
 # --- Diary & Meals endpoints ---
 
 
 @app.get("/api/day/{target_date}")
 def get_day(target_date: date, user: dict[str, Any] = Depends(require_user)):
     return db.get_daily_summary(target_date, user_id=user["id"])
+
+
+@app.post("/api/day/{target_date}/copy-from/{source_date}", status_code=201)
+def copy_day_from(
+    target_date: date,
+    source_date: date,
+    user: dict[str, Any] = Depends(require_user),
+):
+    if source_date == target_date:
+        raise HTTPException(status_code=400, detail="Zdrojový a cílový den musí být odlišné.")
+    created = db.copy_day_meals(source_date, target_date, user_id=user["id"])
+    if not created:
+        raise HTTPException(status_code=404, detail="Ve zdrojovém dni nejsou žádná jídla ke zkopírování.")
+    return {"copied": len(created), "meals": created}
 
 
 @app.put("/api/habits/{target_date}")
@@ -822,7 +880,9 @@ def get_weight_history(
     user: dict[str, Any] = Depends(require_user),
 ):
     target = end_date or date.today()
-    return db.get_weight_history(target, days=days, user_id=user["id"])
+    data = db.get_weight_history(target, days=days, user_id=user["id"])
+    data["adaptive_tdee"] = db.get_adaptive_tdee(target, user_id=user["id"])
+    return data
 
 
 @app.put("/api/weight/{target_date}")
