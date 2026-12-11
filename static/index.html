@@ -14,7 +14,7 @@
   <link rel="manifest" href="/static/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=36" />
+  <link rel="stylesheet" href="/static/styles.css?v=37" />
 </head>
 <body>
   <div class="app-shell">
@@ -777,8 +777,19 @@
 
       <form id="authForm" class="analyze-form">
         <input type="text" id="authUsernameInput" placeholder="Uživatelské jméno" autocomplete="username" required />
-        <input type="password" id="authPasswordInput" placeholder="Heslo (min. 6 znaků)" autocomplete="current-password" required />
+        <div class="password-field">
+          <input type="password" id="authPasswordInput" placeholder="Heslo (min. 6 znaků)" autocomplete="current-password" required />
+          <button type="button" class="password-toggle-btn" data-toggle-password="authPasswordInput" aria-label="Zobrazit heslo" aria-pressed="false" title="Zobrazit heslo">
+            <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+          </button>
+        </div>
         <div id="authRegisterExtras" class="analyze-form hidden">
+          <div class="password-field">
+            <input type="password" id="authPasswordConfirmInput" placeholder="Heslo znovu pro kontrolu" autocomplete="new-password" />
+            <button type="button" class="password-toggle-btn" data-toggle-password="authPasswordConfirmInput" aria-label="Zobrazit heslo" aria-pressed="false" title="Zobrazit heslo">
+              <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
           <input type="password" id="authApiKeyInput" placeholder="Tvůj Gemini API klíč (volitelné — lze doplnit v Profilu)" autocomplete="off" />
           <input type="text" id="authInviteInput" class="hidden" placeholder="Kód pozvánky" autocomplete="off" />
           <p class="muted small">
@@ -830,6 +841,6 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js?v=36"></script>
+  <script src="/static/app.js?v=37"></script>
 </body>
 </html>

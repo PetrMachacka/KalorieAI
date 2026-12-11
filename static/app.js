@@ -127,6 +127,27 @@
     }
   }
 
+  const EYE_ICON_SVG = `<svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>`;
+  const EYE_OFF_ICON_SVG = `<svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M10.6 10.6a2 2 0 1 0 2.8 2.8"/><path d="M9.9 5.1A10.7 10.7 0 0 1 12 5c6.5 0 10 7 10 7a17.7 17.7 0 0 1-3.3 4.3"/><path d="M6.6 6.6A17.7 17.7 0 0 0 2 12s3.5 7 10 7a10.4 10.4 0 0 0 5.4-1.5"/><path d="M3 3l18 18"/></svg>`;
+
+  function setPasswordFieldVisibility(btn, visible) {
+    const targetId = btn?.dataset?.togglePassword;
+    const input = targetId ? el(targetId) : null;
+    if (!input) return;
+    input.type = visible ? "text" : "password";
+    btn.setAttribute("aria-pressed", String(visible));
+    const label = visible ? "Skrýt heslo" : "Zobrazit heslo";
+    btn.setAttribute("aria-label", label);
+    btn.title = label;
+    btn.innerHTML = visible ? EYE_OFF_ICON_SVG : EYE_ICON_SVG;
+  }
+
+  function resetPasswordVisibility() {
+    document.querySelectorAll("[data-toggle-password]").forEach((btn) => {
+      setPasswordFieldVisibility(btn, false);
+    });
+  }
+
   function setAuthMode(mode) {
     authMode = mode === "register" ? "register" : "login";
     document.querySelectorAll(".auth-tab").forEach((t) => {
@@ -136,6 +157,12 @@
     el("authRegisterExtras")?.classList.toggle("hidden", !isReg);
     el("authInviteInput")?.classList.toggle("hidden", !isReg || !inviteRequired);
     el("authPasswordInput").autocomplete = isReg ? "new-password" : "current-password";
+    const confirmInput = el("authPasswordConfirmInput");
+    if (confirmInput) {
+      confirmInput.required = isReg;
+      if (!isReg) confirmInput.value = "";
+    }
+    resetPasswordVisibility();
     el("authSubmitBtn").textContent = isReg ? "Vytvořit účet" : "Přihlásit se";
     el("authSubtitle").textContent = isReg
       ? "Vytvoř si účet. Tvůj deník i Gemini API klíč budou oddělené od ostatních."
@@ -151,8 +178,10 @@
   function hideAuthOverlay() {
     el("authOverlay")?.classList.add("hidden");
     if (el("authPasswordInput")) el("authPasswordInput").value = "";
+    if (el("authPasswordConfirmInput")) el("authPasswordConfirmInput").value = "";
     if (el("authApiKeyInput")) el("authApiKeyInput").value = "";
     if (el("authInviteInput")) el("authInviteInput").value = "";
+    resetPasswordVisibility();
     el("authError")?.classList.add("hidden");
   }
 
@@ -194,6 +223,23 @@
     const password = el("authPasswordInput").value;
     const errEl = el("authError");
     errEl.classList.add("hidden");
+
+    if (authMode === "register") {
+      if (password.length < 6) {
+        errEl.textContent = "Heslo musí mít alespoň 6 znaků.";
+        errEl.classList.remove("hidden");
+        el("authPasswordInput")?.focus();
+        return;
+      }
+      const passwordConfirm = el("authPasswordConfirmInput")?.value || "";
+      if (password !== passwordConfirm) {
+        errEl.textContent = "Hesla se neshodují. Zkontroluj prosím obě pole.";
+        errEl.classList.remove("hidden");
+        el("authPasswordConfirmInput")?.focus();
+        return;
+      }
+    }
+
     const btn = el("authSubmitBtn");
     btn.disabled = true;
 
@@ -2421,6 +2467,14 @@
   });
   document.querySelectorAll(".auth-tab").forEach((tab) => {
     tab.addEventListener("click", () => setAuthMode(tab.dataset.authMode));
+  });
+  document.querySelectorAll("[data-toggle-password]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const targetId = btn.dataset.togglePassword;
+      const input = targetId ? el(targetId) : null;
+      if (!input) return;
+      setPasswordFieldVisibility(btn, input.type === "password");
+    });
   });
 
   function applyDetailToggle() {
