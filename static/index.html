@@ -14,7 +14,7 @@
   <link rel="manifest" href="/static/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=37" />
+  <link rel="stylesheet" href="/static/styles.css?v=38" />
 </head>
 <body>
   <div class="app-shell">
@@ -29,6 +29,7 @@
         <h1>Kalorie AI</h1>
       </div>
       <div class="date-nav" id="dateNav">
+        <button type="button" class="today-pill-btn hidden" id="jumpTodayBtn" title="Zpět na dnešek">Dnes</button>
         <button class="icon-btn" id="prevDayBtn" aria-label="Předchozí den">‹</button>
         <label class="date-label">
           <span id="dateDisplay">Dnes</span>
@@ -196,7 +197,10 @@
         <!-- AI Quick Log Card -->
         <div class="card log-card">
           <div class="card-title-row">
-            <h2>Přidat jídlo</h2>
+            <div class="log-title-left">
+              <h2>Přidat jídlo</h2>
+              <button type="button" class="btn btn-ghost btn-sm" id="manualMealBtn" title="Zapsat jídlo ručně bez volání AI">+ Ručně</button>
+            </div>
             <div class="mode-toggle" id="modeToggle" role="group" aria-label="Režim AI">
               <button type="button" class="mode-btn active" data-mode="accurate" title="Přesný model (nastavitelný v Profilu)">
                 Přesný
@@ -294,7 +298,7 @@
           </div>
 
           <div class="review-meta">
-            <label class="field">
+            <label class="field review-meta-name">
               <span>Název jídla</span>
               <input type="text" id="reviewMealName" />
             </label>
@@ -309,14 +313,25 @@
                 <option value="evening_snack">Večerní svačina</option>
               </select>
             </label>
+            <label class="field">
+              <span>Datum</span>
+              <input type="date" id="reviewMealDate" />
+            </label>
           </div>
 
           <div id="reviewAssumptions" class="assumptions-box hidden"></div>
           <div id="reviewQuestion" class="question-box hidden"></div>
 
           <div class="review-items-head">
-            <span>Položky (změna gramů automaticky přepočítá makra)</span>
-            <button type="button" class="btn btn-ghost btn-sm" id="addItemBtn">+ Položka</button>
+            <span>Položky (změna gramů přepočítá makra)</span>
+            <div class="review-head-actions">
+              <div class="portion-scale-group" role="group" aria-label="Škálovat celé jídlo">
+                <button type="button" class="scale-chip" data-scale-meal="0.5" title="Poloviční porce">0,5×</button>
+                <button type="button" class="scale-chip" data-scale-meal="1.5" title="1,5× porce">1,5×</button>
+                <button type="button" class="scale-chip" data-scale-meal="2" title="Dvojitá porce">2×</button>
+              </div>
+              <button type="button" class="btn btn-ghost btn-sm" id="addItemBtn">+ Položka</button>
+            </div>
           </div>
           <div id="reviewItemsList" class="review-items-list"></div>
 
@@ -841,6 +856,6 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js?v=37"></script>
+  <script src="/static/app.js?v=38"></script>
 </body>
 </html>

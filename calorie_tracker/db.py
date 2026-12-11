@@ -1121,6 +1121,34 @@ class CalorieDB:
         weight_30d = self.get_weight_history(target_date, days=30, user_id=user_id)
         favorites = self.get_favorites(user_id=user_id)[:12]
 
+        # Concrete meal list for the previous 3 days so the Coach can inspect what drove recent macros
+        prev_start = (target_date - timedelta(days=3)).isoformat()
+        prev_end = (target_date - timedelta(days=1)).isoformat()
+        with self._connect() as conn:
+            recent_rows = conn.execute(
+                """
+                SELECT logged_date, meal_type, meal_name, total_kcal,
+                       total_protein_g, total_carbs_g, total_fat_g
+                FROM meal_logs
+                WHERE user_id = ? AND logged_date BETWEEN ? AND ?
+                ORDER BY logged_date DESC, id ASC
+                """,
+                (user_id, prev_start, prev_end),
+            ).fetchall()
+
+        recent_3d_meals: dict[str, list[dict[str, Any]]] = {}
+        for r in recent_rows:
+            recent_3d_meals.setdefault(r["logged_date"], []).append(
+                {
+                    "slot": r["meal_type"],
+                    "name": r["meal_name"],
+                    "kcal": r["total_kcal"],
+                    "P": r["total_protein_g"],
+                    "C": r["total_carbs_g"],
+                    "F": r["total_fat_g"],
+                }
+            )
+
         logged_days = [d for d in stats_14d["days"] if d["meal_count"] > 0]
         n = len(logged_days)
         avg_14d = (
@@ -1166,6 +1194,7 @@ class CalorieDB:
                 "all_supplements": today["habits"]["supplements"],
             },
             "last_14_days_averages": avg_14d,
+            "recent_3_days_meals": recent_3d_meals,
             "last_14_days_daily": [
                 {
                     "date": d["logged_date"],

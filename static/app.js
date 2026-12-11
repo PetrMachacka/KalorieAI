@@ -45,7 +45,7 @@
   let currentDayData = null;
   let draftMeal = null; // { meal_name, meal_type, items, assumptions, clarification_question, interaction_id, editingMealId }
   let selectedImageFile = null;
-  let selectedMode = "accurate";
+  let selectedMode = localStorage.getItem("kalorie_ai_mode") === "fast" ? "fast" : "accurate";
   let showDetailNutrients = localStorage.getItem("kalorie_show_details") !== "false";
   let currentUser = null;
   let authMode = "login"; // 'login' | 'register'
@@ -262,6 +262,7 @@
       });
       currentUser = res.user;
       updateAccountUI();
+      restoreCoachHistory();
       hideAuthOverlay();
       showToast(authMode === "register" ? `Vítej, ${currentUser.username}! ✓` : `Přihlášen jako ${currentUser.username} ✓`);
       await loadDay();
@@ -342,21 +343,41 @@
     }
     currentUser = null;
     currentDayData = null;
+    coachHistory = [];
+    clearCoachImage();
+    if (el("coachMessages")) el("coachMessages").innerHTML = "";
+    el("coachEmptyState")?.classList.remove("hidden");
     closeReviewPanel();
     setAuthMode("login");
     showAuthOverlay();
     showToast("Odhlášeno");
   }
 
+  function updateTodayPill() {
+    const isToday = currentDate === formatLocalDate(new Date());
+    el("jumpTodayBtn")?.classList.toggle("hidden", isToday);
+  }
+
+  function applySelectedMode(mode) {
+    selectedMode = mode === "fast" ? "fast" : "accurate";
+    localStorage.setItem("kalorie_ai_mode", selectedMode);
+    document.querySelectorAll("#modeToggle .mode-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.mode === selectedMode);
+    });
+  }
+
   async function bootstrapAuth() {
     el("datePicker").value = currentDate;
     el("dateDisplay").textContent = prettyDate(currentDate);
+    updateTodayPill();
+    applySelectedMode(selectedMode);
     try {
       const status = await api("/api/auth/status");
       inviteRequired = Boolean(status.invite_required);
       if (status.authenticated && status.user) {
         currentUser = status.user;
         updateAccountUI();
+        restoreCoachHistory();
         hideAuthOverlay();
         await loadDay();
       } else {
@@ -382,6 +403,7 @@
     currentDate = isoDate;
     el("datePicker").value = isoDate;
     el("dateDisplay").textContent = prettyDate(isoDate);
+    updateTodayPill();
     loadDay();
   }
 
@@ -832,11 +854,16 @@
       })),
     };
 
-    el("reviewHeading").textContent = draft.editingMealId
-      ? "Upravit uložené jídlo"
-      : "Návrh od Gemini — zkontroluj a ulož";
+    el("reviewHeading").textContent =
+      draft.customHeading ||
+      (draft.editingMealId
+        ? "Upravit uložené jídlo"
+        : "Návrh od Gemini — zkontroluj a ulož");
     el("reviewMealName").value = draftMeal.meal_name;
     el("reviewMealType").value = draftMeal.meal_type;
+    if (el("reviewMealDate")) {
+      el("reviewMealDate").value = draft.logged_date || currentDate;
+    }
     el("reviewFavoriteCheck").checked = false;
     el("reviewFavoriteCheck").parentElement.classList.toggle("hidden", Boolean(draft.editingMealId));
     el("refineWrap").classList.toggle("hidden", !draftMeal.interaction_id);
@@ -987,6 +1014,65 @@
     updateReviewTotals();
   }
 
+  function openManualMealReview() {
+    openReviewPanel({
+      meal_name: "",
+      meal_type: suggestMealSlotByTime(),
+      logged_date: currentDate,
+      items: [
+        {
+          name: "",
+          estimated_grams: 100,
+          kcal: 0,
+          protein_g: 0,
+          carbs_g: 0,
+          sugar_g: 0,
+          fat_g: 0,
+          saturated_fat_g: 0,
+          fiber_g: 0,
+          salt_g: 0,
+          confidence: "high",
+        },
+      ],
+      assumptions: [],
+      clarification_question: null,
+      interaction_id: null,
+      editingMealId: null,
+      customHeading: "Nové jídlo — ruční zadání",
+    });
+    el("reviewMealName")?.focus();
+  }
+
+  function scaleDraftMeal(factor) {
+    if (!draftMeal || !draftMeal.items.length || !factor || factor <= 0) return;
+    for (const item of draftMeal.items) {
+      const nextGrams = round1((Number(item.estimated_grams) || 0) * factor);
+      item.estimated_grams = nextGrams;
+      if (item._perGram) {
+        item.kcal = round1(item._perGram.kcal * nextGrams);
+        item.protein_g = round1(item._perGram.protein_g * nextGrams);
+        item.carbs_g = round1(item._perGram.carbs_g * nextGrams);
+        item.sugar_g = round1(item._perGram.sugar_g * nextGrams);
+        item.fat_g = round1(item._perGram.fat_g * nextGrams);
+        item.saturated_fat_g = round1(item._perGram.saturated_fat_g * nextGrams);
+        item.fiber_g = round1(item._perGram.fiber_g * nextGrams);
+        item.salt_g = Math.round(item._perGram.salt_g * nextGrams * 100) / 100;
+      } else {
+        item.kcal = round1((Number(item.kcal) || 0) * factor);
+        item.protein_g = round1((Number(item.protein_g) || 0) * factor);
+        item.carbs_g = round1((Number(item.carbs_g) || 0) * factor);
+        item.sugar_g = round1((Number(item.sugar_g) || 0) * factor);
+        item.fat_g = round1((Number(item.fat_g) || 0) * factor);
+        item.saturated_fat_g = round1((Number(item.saturated_fat_g) || 0) * factor);
+        item.fiber_g = round1((Number(item.fiber_g) || 0) * factor);
+        item.salt_g = Math.round((Number(item.salt_g) || 0) * factor * 100) / 100;
+      }
+    }
+    renderReviewItems();
+    const label = String(factor).replace(".", ",");
+    showToast(`Celé jídlo přepočítáno (${label}×)`);
+  }
+
   function round1(n) {
     return Math.round(n * 10) / 10;
   }
@@ -1040,6 +1126,7 @@
 
     const mealName = el("reviewMealName").value.trim() || "Jídlo";
     const mealType = el("reviewMealType").value;
+    const mealDate = el("reviewMealDate")?.value || currentDate;
     const cleanItems = draftMeal.items.map((it) => ({
       name: it.name.trim() || "Položka",
       estimated_grams: Number(it.estimated_grams) || 0,
@@ -1063,20 +1150,20 @@
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            logged_date: currentDate,
+            logged_date: mealDate,
             meal_type: mealType,
             meal_name: mealName,
             items: cleanItems,
             assumptions: draftMeal.assumptions || [],
           }),
         });
-        showToast("Jídlo aktualizováno");
+        showToast(mealDate !== currentDate ? `Jídlo přesunuto na ${prettyDate(mealDate)} ✓` : "Jídlo aktualizováno");
       } else {
         await api("/api/meals", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            logged_date: currentDate,
+            logged_date: mealDate,
             meal_type: mealType,
             meal_name: mealName,
             items: cleanItems,
@@ -1085,7 +1172,7 @@
             interaction_id: draftMeal.interaction_id,
           }),
         });
-        showToast("Uloženo do deníku ✓");
+        showToast(mealDate !== currentDate ? `Uloženo na ${prettyDate(mealDate)} ✓` : "Uloženo do deníku ✓");
         el("mealTextInput").value = "";
         clearSelectedImage();
       }
@@ -1428,9 +1515,26 @@
     setSelectedImageFile(file);
   }
 
+  function setCoachImageFile(file, sourceLabel = "") {
+    if (!file || !file.type.startsWith("image/")) return false;
+    const ext = (file.type.split("/")[1] || "png").replace(/[^a-z0-9]/gi, "") || "png";
+    const safeName = file.name && file.name.trim() ? file.name : `coach-clipboard.${ext}`;
+    coachImageFile = new File([file], safeName, { type: file.type });
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (el("coachImagePreview")) el("coachImagePreview").src = reader.result;
+      el("coachImagePreviewWrap")?.classList.remove("hidden");
+    };
+    reader.readAsDataURL(coachImageFile);
+    if (sourceLabel) showToast(sourceLabel);
+    return true;
+  }
+
   function handlePaste(e) {
-    const diaryActive = el("tab-diary").classList.contains("active");
-    if (!diaryActive) return;
+    const diaryActive = el("tab-diary")?.classList.contains("active");
+    const coachActive = el("tab-coach")?.classList.contains("active");
+    if (!diaryActive && !coachActive) return;
 
     const items = e.clipboardData?.items;
     if (!items) return;
@@ -1438,7 +1542,11 @@
     for (const item of items) {
       if (item.type && item.type.startsWith("image/")) {
         const file = item.getAsFile();
-        if (file && setSelectedImageFile(file, "Obrázek vložen ze schránky 📷")) {
+        if (!file) continue;
+        const ok = coachActive
+          ? setCoachImageFile(file, "Obrázek vložen ke kouči 📷")
+          : setSelectedImageFile(file, "Obrázek vložen ze schránky 📷");
+        if (ok) {
           e.preventDefault();
           return;
         }
@@ -1508,6 +1616,7 @@
       openReviewPanel({
         meal_name: meal.meal_name,
         meal_type: meal.meal_type,
+        logged_date: meal.logged_date || currentDate,
         items: meal.items,
         assumptions: meal.assumptions || [],
         clarification_question: null,
@@ -1560,24 +1669,70 @@
       container.innerHTML = `<p class="muted small">${emptyText}</p>`;
       return;
     }
+    const isFavList = targetId === "favoritesList";
     container.innerHTML = items
       .map(
         (m) => `
       <div class="saved-row">
-        <div>
+        <div class="saved-row-main">
           <div class="meal-entry-title">${escapeHtml(m.meal_name)}</div>
           <div class="meal-entry-macros">
             ${SLOT_LABELS[m.meal_type] || ""} · <strong>${Math.round(m.total_kcal)} kcal</strong> ·
             B ${m.total_protein_g.toFixed(0)}g · S ${m.total_carbs_g.toFixed(0)}g · T ${m.total_fat_g.toFixed(0)}g
           </div>
         </div>
-        <button class="btn btn-primary btn-sm" data-relog-id="${m.id}">+ Přidat</button>
+        <div class="saved-row-actions">
+          ${
+            isFavList
+              ? `<button type="button" class="icon-btn fav-active" data-unfav-id="${m.id}" title="Odebrat z oblíbených">★</button>`
+              : ""
+          }
+          <button type="button" class="icon-btn" data-edit-relog-id="${m.id}" title="Upravit porci nebo chod před přidáním">✎</button>
+          <button type="button" class="btn btn-primary btn-sm" data-relog-id="${m.id}">+ Přidat</button>
+        </div>
       </div>`
       )
       .join("");
   }
 
   async function handleRelogClick(e) {
+    const unfavBtn = e.target.closest("[data-unfav-id]");
+    if (unfavBtn) {
+      const id = Number(unfavBtn.dataset.unfavId);
+      unfavBtn.disabled = true;
+      try {
+        await api(`/api/meals/${id}/favorite`, { method: "POST" });
+        showToast("Odebráno z oblíbených");
+        await Promise.all([loadFavoritesAndRecent(), loadDay()]);
+      } catch (err) {
+        showToast(err.message);
+        unfavBtn.disabled = false;
+      }
+      return;
+    }
+
+    const editRelogBtn = e.target.closest("[data-edit-relog-id]");
+    if (editRelogBtn) {
+      const id = Number(editRelogBtn.dataset.editRelogId);
+      const meal =
+        savedFavoritesCache.find((m) => m.id === id) ||
+        savedRecentCache.find((m) => m.id === id);
+      if (!meal) return;
+      switchTab("diary");
+      openReviewPanel({
+        meal_name: meal.meal_name,
+        meal_type: suggestMealSlotByTime(),
+        logged_date: currentDate,
+        items: meal.items,
+        assumptions: meal.assumptions || [],
+        clarification_question: null,
+        interaction_id: null,
+        editingMealId: null,
+        customHeading: "Přidat uložené jídlo — uprav chod nebo porci",
+      });
+      return;
+    }
+
     const btn = e.target.closest("[data-relog-id]");
     if (!btn) return;
     const id = Number(btn.dataset.relogId);
@@ -2077,7 +2232,54 @@
     return html || `<p>${formatInline(safe)}</p>`;
   }
 
-  function appendCoachMessage(role, content, imgDataUrl = null) {
+  function coachStorageKey() {
+    return currentUser?.id ? `kalorie_coach_history_${currentUser.id}` : null;
+  }
+
+  function saveCoachHistory() {
+    const key = coachStorageKey();
+    if (!key) return;
+    try {
+      localStorage.setItem(key, JSON.stringify(coachHistory.slice(-12)));
+    } catch {
+      // ignore quota/private-mode storage errors
+    }
+  }
+
+  function restoreCoachHistory() {
+    const box = el("coachMessages");
+    if (box) box.innerHTML = "";
+    coachHistory = [];
+    const key = coachStorageKey();
+    if (!key) {
+      el("coachEmptyState")?.classList.remove("hidden");
+      return;
+    }
+    try {
+      const raw = localStorage.getItem(key);
+      const parsed = raw ? JSON.parse(raw) : [];
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        coachHistory = parsed
+          .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.text === "string")
+          .slice(-12);
+        for (const turn of coachHistory) {
+          const div = appendCoachMessage(turn.role, turn.text, null, false);
+          if (turn.role === "assistant" && turn.modelLabel) {
+            const meta = document.createElement("div");
+            meta.className = "coach-msg-meta";
+            meta.textContent = turn.usedFallback ? `⚡ ${turn.modelLabel} (kaskáda)` : `✦ ${turn.modelLabel}`;
+            div.appendChild(meta);
+          }
+        }
+        return;
+      }
+    } catch {
+      // ignore corrupted storage
+    }
+    el("coachEmptyState")?.classList.remove("hidden");
+  }
+
+  function appendCoachMessage(role, content, imgDataUrl = null, shouldScroll = true) {
     el("coachEmptyState")?.classList.add("hidden");
     const box = el("coachMessages");
     const div = document.createElement("div");
@@ -2090,7 +2292,7 @@
       div.innerHTML = renderSimpleMarkdown(content);
     }
     box.appendChild(div);
-    div.scrollIntoView({ behavior: "smooth", block: "end" });
+    if (shouldScroll) div.scrollIntoView({ behavior: "smooth", block: "end" });
     return div;
   }
 
@@ -2103,6 +2305,14 @@
 
   function resetCoachChat() {
     coachHistory = [];
+    const key = coachStorageKey();
+    if (key) {
+      try {
+        localStorage.removeItem(key);
+      } catch {
+        // ignore
+      }
+    }
     clearCoachImage();
     if (el("coachMessages")) el("coachMessages").innerHTML = "";
     el("coachEmptyState")?.classList.remove("hidden");
@@ -2222,7 +2432,13 @@
         typingDiv.appendChild(meta);
       }
       coachHistory.push({ role: "user", text: text || "Přiložená fotka" });
-      coachHistory.push({ role: "assistant", text: fullReply });
+      coachHistory.push({
+        role: "assistant",
+        text: fullReply,
+        modelLabel: usedModelLabel || "",
+        usedFallback,
+      });
+      saveCoachHistory();
     } catch (err) {
       const msg = err.name === "AbortError" ? "Vypršel časový limit odpovědi (65 s). Zkus to znovu." : err.message;
       typingDiv.innerHTML = `<div style="color: var(--danger);">${escapeHtml(msg)}</div>`;
@@ -2249,8 +2465,10 @@
 
   // --- Wire Events ---
 
+  el("jumpTodayBtn")?.addEventListener("click", () => setDate(formatLocalDate(new Date())));
   el("prevDayBtn").addEventListener("click", () => setDate(shiftDate(currentDate, -1)));
   el("nextDayBtn").addEventListener("click", () => setDate(shiftDate(currentDate, 1)));
+  el("manualMealBtn")?.addEventListener("click", openManualMealReview);
   el("datePicker").addEventListener("change", (e) => {
     if (e.target.value) setDate(e.target.value);
   });
@@ -2308,13 +2526,11 @@
   });
   document.addEventListener("paste", handlePaste);
 
-  document.querySelectorAll(".mode-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      selectedMode = btn.dataset.mode === "fast" ? "fast" : "accurate";
-      document.querySelectorAll(".mode-btn").forEach((b) => {
-        b.classList.toggle("active", b === btn);
-      });
-    });
+  document.querySelectorAll("#modeToggle .mode-btn").forEach((btn) => {
+    btn.addEventListener("click", () => applySelectedMode(btn.dataset.mode));
+  });
+  document.querySelectorAll("[data-scale-meal]").forEach((btn) => {
+    btn.addEventListener("click", () => scaleDraftMeal(parseFloat(btn.dataset.scaleMeal)));
   });
 
   const logCard = document.querySelector(".log-card");
@@ -2395,14 +2611,7 @@
   });
   el("coachImageInput")?.addEventListener("change", (e) => {
     const file = e.target.files?.[0];
-    if (!file || !file.type.startsWith("image/")) return;
-    coachImageFile = file;
-    const reader = new FileReader();
-    reader.onload = () => {
-      el("coachImagePreview").src = reader.result;
-      el("coachImagePreviewWrap").classList.remove("hidden");
-    };
-    reader.readAsDataURL(file);
+    if (file) setCoachImageFile(file);
   });
   el("removeCoachImageBtn")?.addEventListener("click", clearCoachImage);
   document.querySelectorAll("[data-coach-prompt]").forEach((btn) => {

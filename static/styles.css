@@ -181,6 +181,31 @@ body {
   box-shadow: 0 1px 2px rgba(28, 25, 23, 0.04);
 }
 
+.today-pill-btn {
+  background: var(--accent-soft);
+  border: 1px solid rgba(200, 85, 61, 0.28);
+  color: var(--accent);
+  font: inherit;
+  font-size: 0.74rem;
+  font-weight: 700;
+  padding: 4px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+  margin-right: 2px;
+  white-space: nowrap;
+  transition: background 0.15s ease;
+}
+
+.today-pill-btn:hover {
+  background: rgba(200, 85, 61, 0.18);
+}
+
+.log-title-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .topbar-search {
   position: relative;
   display: flex;
@@ -1076,9 +1101,20 @@ select:focus {
 
 .review-meta {
   display: grid;
-  grid-template-columns: 1.5fr 1fr;
+  grid-template-columns: 1.4fr 1fr 0.95fr;
   gap: 10px;
   margin-bottom: 12px;
+}
+
+.review-meta input[type="date"] {
+  width: 100%;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  color: var(--text);
+  padding: 9px 10px;
+  font: inherit;
+  font-size: 0.88rem;
 }
 
 .field {
@@ -1119,9 +1155,42 @@ select:focus {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
   font-size: 0.8rem;
   color: var(--muted);
   margin-bottom: 8px;
+}
+
+.review-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.portion-scale-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.scale-chip {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.74rem;
+  font-weight: 700;
+  padding: 4px 7px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.scale-chip:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .review-items-list {
@@ -1478,6 +1547,18 @@ select:focus {
   justify-content: space-between;
   align-items: center;
   gap: 10px;
+}
+
+.saved-row-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.saved-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 /* Weekly Chart */
